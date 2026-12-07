@@ -83,7 +83,7 @@ npm run probe     # 真机探测（花少量额度）
 
 ## 本机现状
 
-- 安装方式：`magpie plugin add D:\AI\magpie\magpie-FreePI`（path 安装，改代码后重启 magpie 生效）。
+- 安装方式：`magpie plugin add D:\DSH NEXT\Harness\dsh-home\plugin-src\magpie-freepi`（path 安装，改代码后重启 magpie 生效）。
 - provider id：`freepi`；模型前缀：`freepi/<model>`。
 - 已用本机 token 登录，卡片账号 `999AAAXXX`；旧 `freepi-proxy/accounts.json` 已删除。
 - 与 Python 反代同时跑同一个 token 会互相抢并发；调试时只留一个。

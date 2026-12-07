@@ -42,7 +42,7 @@ test("config 钩子提供 provider 与完整静态模型表；用户已配置时
   const cfg = {}
   await plugin.config(cfg)
   const provider = cfg.provider.freepi
-  assert.equal(provider.name, "free-pi")
+  assert.equal(provider.name, "FreePi")
   assert.equal(provider.npm, "@ai-sdk/openai-compatible")
   assert.equal(provider.api, "https://api.freepi.ai/v1")
   assert.equal(provider.searches, false)

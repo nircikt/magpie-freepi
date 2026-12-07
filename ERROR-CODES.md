@@ -44,7 +44,7 @@
 | `402`（其它 code） | `429 rate_limited` | 免费额度用尽；沿用 `retry_after_seconds` / `clears_at` |
 | `403` + `model_requires_credits` / `premium_allowance` / `reward_required` | `429 rate_limited` | 账号级额度/资格问题，换号可能解决 |
 | `403` + `consent_required` | `401 session_expired` | 重新登录会重新提交 consent |
-| `426` 或 `code: "upgrade_required"` | `503 upstream_unavailable` | 插件客户端版本过旧，提示更新 magpie-FreePI |
+| `426` 或 `code: "upgrade_required"` | `503 upstream_unavailable` | 插件客户端版本过旧，提示更新 FreePi |
 | `400`（上游参数错） | 原样透传 | 保留厂商 message |
 | 网络错误 | `503 upstream_unavailable` | 可重试 |
 | `TimeoutError` | `504 upstream_timeout` | 可重试 |

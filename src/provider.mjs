@@ -1,5 +1,5 @@
 export const PROVIDER = "freepi"
-export const PROVIDER_NAME = "free-pi"
+export const PROVIDER_NAME = "FreePi"
 
 export const ORIGIN = "https://api.freepi.ai"
 export const BASE = `${ORIGIN}/v1`

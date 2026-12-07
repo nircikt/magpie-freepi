@@ -1,4 +1,4 @@
-# magpie-FreePI
+# FreePi
 
 把 [free-pi](https://freepi.ai)（`api.freepi.ai`）的免费模型池接进 magpie。
 **不需要再跑 Python 反代**：登录、看广告保活、并发会话释放、流式透传都在插件里完成。
@@ -9,16 +9,16 @@
 ## 安装
 
 ```bash
-magpie plugin add github:baijiu666/magpie-FreePI
+magpie plugin add github:nircikt/magpie-freepi
 ```
 
 本机开发时也可以直接装路径：
 
 ```bash
-magpie plugin add D:\AI\magpie\magpie-FreePI
+magpie plugin add ./magpie-freepi
 ```
 
-装完在 magpie 的「供应商」里会出现 **free-pi**，登录后即可选模型。
+装完在 magpie 的「供应商」里会出现 **FreePi**，登录后即可选模型。
 
 ## 登录
 

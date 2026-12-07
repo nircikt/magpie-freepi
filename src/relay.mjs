@@ -144,7 +144,7 @@ export function createRelay({
           503,
           CODES.upstreamUnavailable,
           `free-pi 要求更新客户端版本（插件按 ${CLIENT_VERSION} 发送 x-client-version）：`
-            + `${message || "请更新 magpie-FreePI"}`,
+            + `${message || "请更新 FreePi"}`,
           { "retry-after": res.headers?.get("retry-after") || "3600" },
         )
       }

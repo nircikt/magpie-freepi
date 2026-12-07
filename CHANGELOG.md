@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.14 — 2026-12-07
+
+**按用户要求改名：插件名字改为 `FreePi`**
+
+- **显示名** `magpie-FreePI` → `FreePi`（`package.json` 的 `magpie.name`、`registry-entry.json`
+  的 `name`、`src/provider.mjs` 的 `PROVIDER_NAME` 三处同步）。
+- **配套**：README 标题与安装示例、ERROR-CODES 426 提示语、tests/mount 断言、AGENTS.md
+  本地安装路径同步。包名 `@nircikt/magpie-freepi` 与仓库名 `nircikt/magpie-freepi` 不变，
+  provider id 保持 `freepi`，账号与模型不变。
+
 ## 0.1.13 — 2026-12-07
 
 - 修复签到器首次触发丢失：`provider.models` 钩子常先于 `auth.loader` 调用（`kick()` 无 auth 启动
