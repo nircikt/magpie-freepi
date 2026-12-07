@@ -146,6 +146,7 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
         } catch {
           return { error: "读取登录态失败", windows: [] }
         }
+        if (tokenOf(auth)) checkinKeeper.kick(getAuth)
         return usageReader.read(auth)
       },
     },

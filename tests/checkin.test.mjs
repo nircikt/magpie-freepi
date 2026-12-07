@@ -85,3 +85,17 @@ test("未登录时跳过", async () => {
   assert.equal(result.skipped, "not-signed-in")
   assert.equal(client.calls.length, 0)
 })
+
+test("models 先 kick（无 auth）后再 kick(getAuth)：补排首次试跑，不丢签到", async () => {
+  const client = fakeClient()
+  const keeper = createCheckinKeeper({
+    client,
+    logger: () => {},
+    firstDelayMs: 20,
+    now: () => new Date(Date.UTC(2026, 11, 7)),
+  })
+  keeper.kick() // models 钩子先到：还没有 auth
+  keeper.kick(async () => AUTH) // loader 随后到：拿到 auth 后必须能补一次试跑
+  await new Promise((resolve) => setTimeout(resolve, 80))
+  assert.equal(client.calls.length, 1)
+})

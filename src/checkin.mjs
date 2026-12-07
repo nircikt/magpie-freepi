@@ -33,7 +33,7 @@ function todayUtc(now) {
   return Number.isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10)
 }
 
-export function createCheckinKeeper({ client, logger, intervalMs = 60 * 60_000, now = () => new Date() } = {}) {
+export function createCheckinKeeper({ client, logger, intervalMs = 60 * 60_000, firstDelayMs = 10_000, now = () => new Date() } = {}) {
   if (!client) throw new Error("createCheckinKeeper 需要 client")
 
   const log = (message, level = "info") => {
@@ -45,6 +45,7 @@ export function createCheckinKeeper({ client, logger, intervalMs = 60 * 60_000, 
   }
 
   let timer = null
+  let firstTimer = null
   let getAuth = null
   let signedDate = ""
   let lastFailure = ""
@@ -110,16 +111,22 @@ export function createCheckinKeeper({ client, logger, intervalMs = 60 * 60_000, 
 
   function kick(loader) {
     if (typeof loader === "function") getAuth = loader
-    if (timer) return
-    timer = setInterval(() => {
-      tick().catch(() => {})
-    }, intervalMs)
-    if (typeof timer.unref === "function") timer.unref()
-    // 首次启动延迟 10 秒，避开登录完成 / 首次对话的并发窗口
-    const first = setTimeout(() => {
-      tick().catch(() => {})
-    }, 10_000)
-    if (typeof first.unref === "function") first.unref()
+    if (!timer) {
+      timer = setInterval(() => {
+        tick().catch(() => {})
+      }, intervalMs)
+      if (typeof timer.unref === "function") timer.unref()
+    }
+    // 每次 kick 都补一次短延迟试跑：models 钩子常先于 loader 调用，
+    // 若首次 tick 时还没有 getAuth 会 skip；loader 的 kick 必须能重新安排，
+    // 否则要等一整个 intervalMs 才签到。
+    if (signedDate !== todayUtc(now()) && !firstTimer) {
+      firstTimer = setTimeout(() => {
+        firstTimer = null
+        tick().catch(() => {})
+      }, firstDelayMs)
+      if (typeof firstTimer.unref === "function") firstTimer.unref()
+    }
   }
 
   return {

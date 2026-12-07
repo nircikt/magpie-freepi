@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.13 — 2026-12-07
+
+- 修复签到器首次触发丢失：`provider.models` 钩子常先于 `auth.loader` 调用（`kick()` 无 auth 启动
+  定时器后，`kick(getAuth)` 直接 return，首个 tick 因无 auth 被跳过）。现在每次 kick 在「今日未签」
+  时都补排一次短延迟试跑（默认 10s，可配），`auth.usage` 钩子也触发 kick。新增 1 个回归测试。
+
 ## 0.1.12 — 2026-12-07
 
 - **新增每日自动签到**：free-pi 的连续奖励（`streak`）与回访奖金（`return_bonus`）由上游按
