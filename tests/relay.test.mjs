@@ -198,7 +198,7 @@ test("426 / upgrade_required → 503，提示更新客户端而不是裸 426", a
   const body = await response.json()
   assert.equal(body.error.code, "upstream_unavailable")
   assert.match(body.error.message, /更新客户端版本/u)
-  assert.match(body.error.message, /0\.6\.23/u)
+  assert.match(body.error.message, /0\.6\.28/u)
   assert.equal(response.headers.get("retry-after"), "3600")
 })
 
