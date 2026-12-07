@@ -60,6 +60,25 @@ export function buildUsage({ auth, me } = {}) {
     windows.push(quota)
   }
 
+  const streakDays = finite(me?.streak?.days)
+  if (streakDays !== undefined) {
+    const bits = [`已连续 ${streakDays} 天`]
+    const milestone = finite(me?.streak?.next_milestone_day)
+    const reward = finite(me?.streak?.next_reward_credits)
+    if (milestone !== undefined && reward !== undefined) {
+      bits.push(`第 ${milestone} 天得 ${fmt(reward)} 积分`)
+    }
+    if (me?.return_bonus?.credits_back === true) {
+      bits.push("今日回访奖励已到账")
+    }
+    windows.push({
+      name: "连续签到",
+      balance: streakDays,
+      unit: "天",
+      display: bits.join(" · "),
+    })
+  }
+
   return {
     ...(me?.handle ? { user: String(me.handle) } : auth?.accountId ? { user: String(auth.accountId) } : {}),
     ...(me?.tier ? { plan: String(me.tier) } : {}),

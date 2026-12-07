@@ -112,21 +112,22 @@ token 是 90 天 JWT；**上游没有续期端点**，过期后重新登录即�
 
 - **同一账号同时只能跑 1 个请求**（服务端硬限制）。要给多个 agent 并发，就在 magpie 里多登几个账号。
 - **上下文 200K / 输出 32K**（官方 CLI 的配置）；超长会拿到 `context_ceiling` / `context_too_long`。
-- 上游要求客户端版本 ≥ **0.6.21**；插件按官方 CLI **0.6.23** 发 `x-client-version`，低于 min 会返回 426 并提示 `npx free-pi-cli@latest`。
+- 上游要求客户端版本 ≥ **0.6.28**；插件按官方 CLI **0.6.28** 发 `x-client-version`，低于 min 会返回 426 并提示 `npx free-pi-cli@latest`。
 - `kimi-k3.1-pro` 在 `young` 账号上会返回 `403 model_requires_credits`（需要购买 credits 或换
   `established` 账号）。插件把它映射成 429，让 Magpie 自动换一个有资格的账号。
 - **上下文缓存不可用**（`cached_tokens` 恒为 0），每轮全量重传历史。
 - 免费模型是官方限时活动（`Free Unlimited: limited time`），活动结束即失效。
 - token 90 天，无续期；过期后重新登录。
 - 插件不实现 `refresh` 钩子：上游没有可调用的续期接口。
-- 没有签到活动；插件不实现 `checkin` 钩子，所以用量卡片里不会出现签到入口；广告保活是全自动的。
+- **每日自动签到**：free-pi 的连续奖励（`streak`）与回访奖金（`return_bonus`）由上游按「每日活跃」自动判定。插件每天自动用免费模型 `particle` 发一条最小请求保活签到（免费模型不扣积分），跨天自动补签、失败每小时重试；额度卡片会显示「连续签到 X 天」与里程碑奖励。没有可点的签到按钮——签到即每日露面，插件替你完成。
+- 广告保活是全自动的。
 
 ## 自检
 
 在仓库根目录运行：
 
 ```bash
-npm test          # 65 个单元测试（登录 / 广告 / 重试 / 额度窗口）
+npm test          # 70 个单元测试（登录 / 签到 / 广告 / 重试 / 额度窗口）
 npm run check     # 交付形状检查（入口唯一函数、模型能力布尔值、无本机路径）
 npm run probe     # 真机探测（会花少量额度）
 

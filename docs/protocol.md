@@ -43,6 +43,19 @@ POST /v1/chat/completions  → OpenAI 兼容对话（流式/非流式）
 - 轮询时其它非 200（含上游偶发 5xx）继续等，直到设备码过期。
 - `consent_required`（401）表示 consent 没有记录；重新登录会重新提交。
 
+## 签到与连续奖励
+
+- 上游没有显式签到端点。`/me` 与 `/me/stats` 返回 `streak`（`days` / `next_milestone_day` /
+  `next_reward_credits` / `eligible` / `message`）和 `return_bonus`（`show_card` /
+  `credits_back` / `day2_granted` / `day7_granted`），发放由服务端按「每日活跃」自动判定；
+  CLI 只展示，不领取。
+- 实测：免费模型（`particle` 等 Free Unlimited）请求不扣积分（`remaining_credits_today`
+  不变，仅 `request_count_today` +1）。
+- 插件实现：`src/checkin.mjs` 每天（UTC，与 `refill_at` 对齐）用 `particle` 发一条
+  `max_tokens: 1` 的最小请求保活签到；同一天成功一次即止，失败每小时重试；
+  请求头与 relay 相同（`x-session-id` / `x-client-version` / `x-ad-context: none` / `x-turn-id`）。
+- consent 与设备码登录：见「登录」一节。
+
 ## 广告保活
 
 free-pi-cli 0.6.23 的真实行为（pi-ads）：

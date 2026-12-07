@@ -14,6 +14,7 @@ import {
 import { completeLogin, startDeviceFlow, tokenOf } from "./src/auth.mjs"
 import { createClient } from "./src/client.mjs"
 import { createAdKeeper } from "./src/ads.mjs"
+import { createCheckinKeeper } from "./src/checkin.mjs"
 import { createUsageReader } from "./src/usage.mjs"
 import { createCatalogReader } from "./src/catalog.mjs"
 import { createRelay } from "./src/relay.mjs"
@@ -25,10 +26,20 @@ function errorText(error) {
   return String(error?.message ?? error ?? "登录失败")
 }
 
-export const FreePiPlugin = async (_ctx = {}, options = {}) => {
+export const FreePiPlugin = async (ctx = {}, options = {}) => {
   const fetchImpl = typeof options?.fetch === "function" ? options.fetch : globalThis.fetch
   const client = createClient({ fetchImpl })
+  const logger = typeof options?.logger === "function"
+    ? options.logger
+    : (entry) => {
+        try {
+          ctx?.client?.app?.log?.(entry)
+        } catch {
+          // 没有日志通道就算了
+        }
+      }
   const adKeeper = createAdKeeper({ client, fetchImpl, logger: options?.logger })
+  const checkinKeeper = createCheckinKeeper({ client, logger })
   const usageReader = createUsageReader({ client, adKeeper })
   const catalogReader = createCatalogReader({ client })
   const complete = (token) => completeLogin(token, { client, adKeeper })
@@ -120,6 +131,7 @@ export const FreePiPlugin = async (_ctx = {}, options = {}) => {
           }
         }
         adKeeper.kick(auth)
+        checkinKeeper.kick(getAuth)
 
         return {
           ...loaderBase,
@@ -143,6 +155,7 @@ export const FreePiPlugin = async (_ctx = {}, options = {}) => {
       async models(_fallback, { auth } = {}) {
         if (auth && tokenOf(auth)) {
           adKeeper.kick(auth)
+          checkinKeeper.kick()
           const models = await catalogReader.read(auth)
           if (models && Object.keys(models).length > 0) return models
         }

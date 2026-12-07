@@ -1,0 +1,130 @@
+// 每日签到保活
+//
+// free-pi 没有显式的签到端点：`/me` 与 `/me/stats` 只返回 `streak`（连续天数、
+// 下个里程碑奖励）和 `return_bonus`（明日回访奖励）状态，发放完全由上游按
+// 「每日活跃」自动判定。CLI 也只展示、不领取。
+//
+// 因此「签到」= 每天至少发生一次成功请求。免费模型（particle 等 Free Unlimited）
+// 实测不扣积分（4000 → 4000，request_count_today +1），所以本模块每天用一个
+// 免费模型发一条最小请求，保证 streak 连续、回访奖励不被漏掉。
+//
+// 约束：
+// - 每个自然日（UTC，与 refill_at 对齐）最多成功签到一次；失败按 intervalMs
+//   （默认 1 小时）重试，一天至多 ~24 次，不打扰正常对话；
+// - 请求复用 relay 的头（x-session-id / x-client-version / x-ad-context / x-turn-id），
+//   与正常对话同一条上游通道；并发冲突（429 concurrent）交给下一轮重试；
+// - 定时器 unref，不阻塞宿主退出。
+
+import { CLIENT_VERSION } from "./provider.mjs"
+import { sessionIdOf, tokenOf } from "./auth.mjs"
+
+const CHECKIN_MODEL = "particle"
+
+function newTurnId() {
+  try {
+    return crypto.randomUUID()
+  } catch {
+    return `turn-${Date.now()}`
+  }
+}
+
+function todayUtc(now) {
+  const d = now instanceof Date ? now : new Date(now)
+  return Number.isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10)
+}
+
+export function createCheckinKeeper({ client, logger, intervalMs = 60 * 60_000, now = () => new Date() } = {}) {
+  if (!client) throw new Error("createCheckinKeeper 需要 client")
+
+  const log = (message, level = "info") => {
+    try {
+      logger?.({ service: "freepi-checkin", level, message })
+    } catch {
+      // 没有日志通道就算了
+    }
+  }
+
+  let timer = null
+  let getAuth = null
+  let signedDate = ""
+  let lastFailure = ""
+  let attempts = 0
+  let inFlight = null
+
+  async function tick() {
+    if (!getAuth) return { skipped: "no-auth-loader" }
+    const day = todayUtc(now())
+    if (!day) return { skipped: "no-date" }
+    if (signedDate === day) return { skipped: "already-signed" }
+    if (inFlight) return inFlight
+
+    let auth
+    try {
+      auth = await getAuth()
+    } catch {
+      return { skipped: "auth-error" }
+    }
+    const token = tokenOf(auth)
+    if (!token) return { skipped: "not-signed-in" }
+
+    attempts += 1
+    const bodyText = JSON.stringify({
+      model: CHECKIN_MODEL,
+      messages: [{ role: "user", content: "." }],
+      max_tokens: 1,
+    })
+
+    inFlight = (async () => {
+      try {
+        const res = await client.chat({
+          token,
+          bodyText,
+          stream: false,
+          timeout: 30_000,
+          headers: {
+            "x-session-id": sessionIdOf(auth),
+            "x-client-version": CLIENT_VERSION,
+            "x-ad-context": "none",
+            "x-turn-id": newTurnId(),
+          },
+        })
+        if (res.status === 200) {
+          signedDate = day
+          lastFailure = ""
+          log(`每日签到完成（${day}，尝试 ${attempts} 次）`)
+          return { ok: true, day }
+        }
+        lastFailure = `HTTP ${res.status}`
+        log(`每日签到未完成（${lastFailure}），稍后重试`, "warn")
+        return { ok: false, status: res.status }
+      } catch (error) {
+        lastFailure = String(error?.message ?? error)
+        log(`每日签到请求失败：${lastFailure}，稍后重试`, "warn")
+        return { ok: false, error: lastFailure }
+      } finally {
+        inFlight = null
+      }
+    })()
+    return inFlight
+  }
+
+  function kick(loader) {
+    if (typeof loader === "function") getAuth = loader
+    if (timer) return
+    timer = setInterval(() => {
+      tick().catch(() => {})
+    }, intervalMs)
+    if (typeof timer.unref === "function") timer.unref()
+    // 首次启动延迟 10 秒，避开登录完成 / 首次对话的并发窗口
+    const first = setTimeout(() => {
+      tick().catch(() => {})
+    }, 10_000)
+    if (typeof first.unref === "function") first.unref()
+  }
+
+  return {
+    kick,
+    tick,
+    status: () => ({ signedDate, lastFailure, attempts }),
+  }
+}

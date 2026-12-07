@@ -52,7 +52,7 @@ npm run probe     # 真机探测（花少量额度）
 | `src/usage.mjs` | `/me` → 额度窗口 |
 | `src/errors.mjs` | 错误码与 OpenAI 形状错误体 |
 
-## 官方 CLI（free-pi-cli 0.6.23）逆向要点
+## 官方 CLI（free-pi-cli 0.6.28）逆向要点
 
 - 模型目录：`GET /client-version`（Bearer 可选，头 `x-freepi-cost-exp: 1`）→ `models[]`，每项
   `{id, name, display_name, free, usage_x, section?, note?, unavailable?, stats_id?}`；
@@ -60,7 +60,7 @@ npm run probe     # 真机探测（花少量额度）
 - 默认模型：CLI 用 `models[0].id`（当前目录第一条 main 是 `particle`）；插件同样按
   目录第一条 main 标 `default`，静态兜底也把 `particle` 放第一。
 - provider 配置：`baseUrl = api.freepi.ai/v1`，请求头 `x-session-id` +
-  `x-client-version`（0.6.23；服务端最低 0.6.21）、`x-ad-context: none`，模型统一 `contextWindow=200000`、`maxTokens=32768`、
+  `x-client-version`（0.6.28；服务端最低 0.6.21）、`x-ad-context: none`，模型统一 `contextWindow=200000`、`maxTokens=32768`、
   `input=["text"]`、`reasoning=true`、`cost=0`。⚠ 这是 CLI 的 agent 配置；Magpie 直接
   透传图片，所以插件按 `MODEL_INPUTS` 给 4 个模型标了图片/视频/音频。
 - `/model_requires_credits`（young 账号用 Kimi）：映射 429，让宿主换 established 账号。
