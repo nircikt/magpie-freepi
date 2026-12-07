@@ -6,7 +6,7 @@ export const BASE = `${ORIGIN}/v1`
 
 export const SDK = "@ai-sdk/openai-compatible"
 
-export const CLIENT_VERSION = "0.6.23"
+export const CLIENT_VERSION = "0.6.28"
 
 export const ME_TTL_MS = 60_000
 export const CHAT_TIMEOUT_MS = 600_000
