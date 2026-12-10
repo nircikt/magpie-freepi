@@ -37,7 +37,7 @@ token 是 90 天 JWT；**上游没有续期端点**，过期后重新登录即�
 
 ## 模型
 
-模型表不是写死的：`provider.models` 调用官方 CLI 的 `GET /client-version`（0.6.23）
+模型表不是写死的：`provider.models` 调用官方 CLI 的 `GET /client-version`（0.6.28）
 拿目录，按官方字段 `free` / `usage_x` / `section` / `note` 生成；拉不到才回退
 `src/provider.mjs` 的 `MODEL_DEFS`（与 2026-11-22 的目录一致，28 个可用模型）。
 

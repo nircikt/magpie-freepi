@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.15 — 2026-12-11
+
+- **修复 `scripts/probe-live.mjs` 广告失败路径崩溃**：第 52 行误用未定义变量 `ads.error`（应为 `adResult.error`），广告上报失败时探针会抛 `ReferenceError` 而非正常报告失败。改为 `adResult.error`，`node --check` 通过，71 个单元测试仍全绿。仅探针脚本改动，不影响运行时逻辑。
+- 文档事实校正：`AGENTS.md` 测试数 66 → 71；`README.md` 模型目录处的 CLI 版本 0.6.23 → 0.6.28（与 `src/provider.mjs` 的 `CLIENT_VERSION` 一致）。
+
 ## 0.1.14 — 2026-12-07
 
 **按用户要求改名：插件名字改为 `FreePi`**

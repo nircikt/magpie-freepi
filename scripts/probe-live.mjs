@@ -49,7 +49,7 @@ console.log(`/me 200  handle=${profile.handle ?? "?"} tier=${profile.tier ?? "?"
 const keeper = createAdKeeper({ client })
 const auth = { access: token, uid: profile.user_id }
 const adResult = await keeper.force(auth)
-console.log(`ads ${adResult?.ok ? "ok" : "FAILED"}${adResult?.error ? `：${ads.error}` : ""}`)
+console.log(`ads ${adResult?.ok ? "ok" : "FAILED"}${adResult?.error ? `：${adResult.error}` : ""}`)
 
 const chatResponse = await client.chat({
   token,

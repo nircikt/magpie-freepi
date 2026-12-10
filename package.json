@@ -1,6 +1,6 @@
 {
   "name": "@nircikt/magpie-freepi",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "FreePi（nircikt 维护版）：把 free-pi（freepi.ai）的免费模型池接进 magpie：自动看广告保活、每日自动签到、流式透传。修复登录 bug：consent 补提交重试 + token 轮询正确处理 consent_required。",
   "type": "module",
   "main": "./index.mjs",
