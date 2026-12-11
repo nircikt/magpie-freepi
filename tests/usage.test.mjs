@@ -105,7 +105,7 @@ test("新增钱包：bonus/premium/USD 只给 balance 不参与路由", () => {
       remaining_credits_today: 4000,
       bonus_credits: 2000,
       bonus_wallet_credits: 2000,
-      premium_credits: 0,
+      premium_credits: 12.5,
       remaining_usd_today: 0.6,
       cap_usd_today: 0.4,
     },
@@ -119,6 +119,12 @@ test("新增钱包：bonus/premium/USD 只给 balance 不参与路由", () => {
   assert.equal(usd.balance, 0.6)
   assert.equal(usd.used, undefined)
   assert.equal(usd.unit, "USD")
+})
+
+test("Premium 为 0 时不显示该行（避免恒 0 占位）", () => {
+  const usage = buildUsage({ me: { remaining_credits_today: 5, premium_credits: 0, bonus_credits: 2000 } })
+  const names = usage.windows.map((w) => w.name)
+  assert.deepEqual(names, ["今日额度", "奖励钱包"])
 })
 
 test("只有 remaining_usd 没有 cap 时不画 USD 窗口（避免误路由）", () => {

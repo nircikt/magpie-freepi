@@ -93,7 +93,7 @@ export function buildUsage({ auth, me } = {}) {
   }
 
   const premium = finite(me?.premium_credits)
-  if (premium !== undefined) {
+  if (premium !== undefined && premium > 0) {
     windows.push({
       name: "Premium 积分",
       balance: premium,
