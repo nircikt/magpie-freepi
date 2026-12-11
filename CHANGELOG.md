@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1 — 2026-12-11
+
+**0.2.0 部署后全面自检，修复两处回归/缺口（86 测试全绿）。**
+
+- **修复 200+非SSE 重建 Response 复制上游压缩头**：该路径 body 已 `.text()` 解码，却保留 `content-encoding/content-length`（P2-7 同类漏在新路径）。改用 `responseFrom()` 统一删压缩头。
+- **修复看门狗续期口径**：原来对任何块��含 `: keepalive` 注释）都续期，挂死会被心跳掩盖；现只认真实 `data:` 行续期（skill C4），keepalive 不续期。
+- 426 提示语改用协商后的实际发送版本（`effectiveClientVersion`），不再硬写基线。
+- 清理死常量 `NETWORK_RETRIES`（POST 不重试已为默认行为）。
+- 测试 84 → **86**（新增 200 非SSE 压缩头清理、keepalive 不续期两例）。
+
 ## 0.2.0 — 2026-12-11
 
 **按全面自检报告修复 P1/P2（活体实测验证）。**

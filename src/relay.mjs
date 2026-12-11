@@ -9,7 +9,6 @@ const CHAT_PATH = /\/chat\/completions\/?$/u
 const MAX_RETRY_WAIT_MS = 2_000
 // POST /chat/completions 绝不因连接层错误重试：首请求可能已在上游跑，
 // 重发会撞单并发 concurrent_session（免费模型虽无双计费，但会自撞）。
-const NETWORK_RETRIES = 0
 const STREAM_IDLE_MS = 120_000
 
 const ACCOUNT_RETRY_CODES = new Set([
@@ -57,6 +56,7 @@ function watchStream(res, { idleMs = STREAM_IDLE_MS, now = () => Date.now() } = 
   const body = res.body
   if (!body || typeof body.getReader !== "function") return res
   const reader = body.getReader()
+  const decoder = new TextDecoder()
   let last = now()
   let settled = false
   let idleFired = false
@@ -86,7 +86,8 @@ function watchStream(res, { idleMs = STREAM_IDLE_MS, now = () => Date.now() } = 
           controller.close()
           return
         }
-        last = now()
+        // 只认真实 data: 行续期；keepalive 注释（": ping"）不续期，避免挂死被心跳掩盖。
+        if (/(^|\n)data:/u.test(decoder.decode(value, { stream: true }))) last = now()
         controller.enqueue(value)
       } catch (error) {
         settled = true
@@ -212,7 +213,7 @@ export function createRelay({
               `free-pi 返回错误信封：${envelope.message || text200.slice(0, 200)}`,
             )
           }
-          return new Response(text200, { status: 200, headers: res.headers })
+          return responseFrom(200, text200, res.headers)
         }
         if (stream) return watchStream(res, { idleMs: streamIdleMs, now })
         return res
@@ -228,7 +229,7 @@ export function createRelay({
         return errorResponse(
           503,
           CODES.upstreamUnavailable,
-          `free-pi 要求更新客户端版本（插件按 ${CLIENT_VERSION} 发送 x-client-version）：`
+          `free-pi 要求更新客户端版本（插件按 ${effectiveClientVersion(CLIENT_VERSION)} 发送 x-client-version）：`
             + `${message || "请更新 FreePi"}`,
           { "retry-after": res.headers?.get("retry-after") || "3600" },
         )

@@ -356,3 +356,35 @@ test("客户端版本向上协商到上游 min（不低于 min，避免全量 42
   await response.text()
   resetShared()
 })
+
+test("200+非SSE 重建 Response 也删压缩头（body 已解码）", async () => {
+  const completion = { choices: [{ message: { content: "ok" } }] }
+  const client = clientFrom([json(completion, 200, { "content-encoding": "gzip", "content-length": "999" })])
+  const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "particle", messages: [], stream: true }))
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get("content-encoding"), null)
+  assert.equal(response.headers.get("content-length"), null)
+  assert.deepEqual(await response.json(), completion)
+})
+
+test("看门狗只认真实 data: 续期：keepalive 注释不续期，挂死仍被中断", async () => {
+  const keepaliveThenHang = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(": keepalive\n\n"))
+    },
+    pull() {
+      return new Promise(() => {})
+    },
+  })
+  const upstream = new Response(keepaliveThenHang, { status: 200, headers: { "content-type": "text/event-stream" } })
+  const client = clientFrom([upstream])
+  const relay = createRelay({
+    getAuth: async () => ({ access: "tok", uid: "uuid-1" }),
+    client,
+    adKeeper: adsStub(),
+    sleepImpl: async () => {},
+    streamIdleMs: 30,
+  })
+  const response = await relay(CHAT_URL, chatInit({ model: "particle", messages: [], stream: true }))
+  await assert.rejects(() => response.text(), /空闲/u)
+})
