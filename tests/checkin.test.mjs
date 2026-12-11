@@ -145,3 +145,17 @@ test("relay 有在途请求时签到跳过（单并发不抢道）", async () =>
   assert.equal(ok.ok, true)
   assert.equal(client.calls.length, 1)
 })
+
+test("getAuth 期间 relay 才插入在途：原子复查仍跳过（竞态窗口已消除）", async () => {
+  const client = fakeClient()
+  const keeper = createCheckinKeeper({ client, logger: () => {}, now: () => new Date(Date.UTC(2026, 11, 7)), stateDir: tempDir() })
+  // getAuth 的 await 期间才有 relay 请求进入（外层快检时还是 0）
+  keeper.kick(async () => {
+    enterRequest()
+    return AUTH
+  })
+  const busy = await keeper.tick()
+  assert.equal(busy.skipped, "busy")
+  assert.equal(client.calls.length, 0)
+  exitRequest()
+})

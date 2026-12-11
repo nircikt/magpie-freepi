@@ -97,6 +97,8 @@ export function createCheckinKeeper({
     })
 
     inFlight = (async () => {
+      // 检查与登记之间不留 await（单线程下原子），消除 getAuth 期间 relay 插入的竞态窗口。
+      if (requestInFlight()) return { skipped: "busy" }
       enterRequest()
       try {
         const res = await client.chat({
