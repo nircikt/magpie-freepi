@@ -103,7 +103,7 @@ free-pi-cli 0.6.23 的真实行为（pi-ads）：
 ## 对话转发与重试
 
 - 200+SSE 逐块透传（旁路空闲看门狗，不缓冲不改写），空闲超 120s 中断；200+非 SSE 解 body 归一业务码（A1）。
-- POST /chat/completions 连接层错误不重试（NETWORK_RETRIES=0），直接 503 交宿主。
+- POST /chat/completions 连接层错误不重试，直接 503 交宿主。
 - 403 `image input is not available` → 429（retry-after 1），账号级短 rest，不整账号 backoff。
 - 透传上游错误时删 content-encoding/content-length（body 已解码）。
 - 409 `concurrent_session` → `/session/reset` 后重试。

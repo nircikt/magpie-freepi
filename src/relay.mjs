@@ -196,7 +196,7 @@ export function createRelay({
         if (err.status === 504) {
           return errorResponse(504, CODES.upstreamTimeout, `等待 free-pi 超时：${err.message}`)
         }
-        // POST 不重试（NETWORK_RETRIES=0）：连接层错误直接落 503 交宿主换号/重试。
+        // POST 不重试：连接层错误直接落 503 交宿主换号/重试。
         return errorResponse(503, CODES.upstreamUnavailable, `连接 free-pi 失败：${err.message}`)
       }
 
