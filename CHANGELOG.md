@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.2.0 — 2026-12-11
+
+**按全面自检报告修复 P1/P2（活体实测验证）。**
+
+- **P1-1 客户端版本动态协商**：新增 `src/state.mjs`（globalThis 共享态）。catalog 拉 `/client-version` 时吸收 `min/latest`；relay/checkin 发头取 `max(本地基线, min)`，上游抬 min 不再全量 426（不冒充比自身行为更新的 latest）。
+- **P1-2 静态兜底目录刷新到 live 32 模型**：移除已下架的 `deepseek-v4-flash`；新增 `savant-1.4`(免费)/`glm-5.4`/`qwen4-35b-a3b`/`amazon-ergo-1.0`/`ultra-ultra-fast-credits`；倍率对齐 live（ultrafast x0.5、kimi x15、abliterated-large-v2 x73 等）；free 集合 = particle/deepseek-v4.1-flash/glm-5.3-flash/savant-1.4。
+- **P1-3 额度卡片补新钱包**：`/me` 的 `bonus_wallet_credits/bonus_credits`→「奖励钱包」、`premium_credits`→「Premium 积分」、`remaining_usd_today+cap_usd_today`→「今日 USD 额度」（均只给 balance 不参与路由）；尊重 `visible_allowance:false`（今日额度只显示剩余，used 仍参与路由）。
+- **P1-4 图片输入 403 映射为账号级 429（retry-after 1）**：不再原样透传 403 导致整账号 90s backoff，也不搁置模型（纯文本仍可用）。实测：发图给 glm-5.3-flash 由 403 变 429 rate_limited。
+- **P2-5 200+JSON 错误信封归一（A1 防御）**：stream 请求收到 200 非 SSE 时解 body，错误信封映射为错误 Response，不当流透传；正常 completion 保留 body 回 200。
+- **P2-6 POST 不重试**：`NETWORK_RETRIES=0`，连接层错误直接 503 交宿主，避免重发撞单并发 concurrent_session。
+- **P2-7 错误透传删 content-encoding/length/transfer-encoding**：body 已解码，保留压缩头会让下游按 gzip 解明文。
+- **P2-8 流式空闲看门狗**：逐块透传不缓冲，旁路监测真实 data: 间隔，空闲超 120s 取消上游并让流报错（不等满 600s 总超时）。实测正常流 usage 帧/[DONE] 完整保留。
+- **P2-9 签到落盘 + globalThis 闸门**：`signedDate` 写 magpie 配置目录 `freepi-checkin.json`，跨冷启动同日只签一次（实测新实例读盘 skip）。
+- **P2-10 签到与对话并发协调**：relay 与 checkin 共用 globalThis inflight 计数，relay 有在途请求时签到本轮跳过（单并发不抢道）。
+- 测试 71 → **84**（新增版本协商/200 信封/POST 不重试/图片 403/压缩头清理/看门狗/签到落盘/并发跳过/钱包窗口等 13 例）。
+
 ## 0.1.15 — 2026-12-11
 
 - **修复 `scripts/probe-live.mjs` 广告失败路径崩溃**：第 52 行误用未定义变量 `ads.error`（应为 `adResult.error`），广告上报失败时探针会抛 `ReferenceError` 而非正常报告失败。改为 `adResult.error`，`node --check` 通过，71 个单元测试仍全绿。仅探针脚本改动，不影响运行时逻辑。

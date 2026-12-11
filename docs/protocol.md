@@ -102,7 +102,10 @@ free-pi-cli 0.6.23 的真实行为（pi-ads）：
 
 ## 对话转发与重试
 
-- 200 的 Response 原样交回。流式 body 一个字都不读，避免把 SSE 读干。
+- 200+SSE 逐块透传（旁路空闲看门狗，不缓冲不改写），空闲超 120s 中断；200+非 SSE 解 body 归一业务码（A1）。
+- POST /chat/completions 连接层错误不重试（NETWORK_RETRIES=0），直接 503 交宿主。
+- 403 `image input is not available` → 429（retry-after 1），账号级短 rest，不整账号 backoff。
+- 透传上游错误时删 content-encoding/content-length（body 已解码）。
 - 409 `concurrent_session` → `/session/reset` 后重试。
 - 429 `concurrent` → 短退避重试。`retry-after` 超过 2 秒就直接回 429，
   让宿主换号；插件不在进程内睡很久。
@@ -122,7 +125,11 @@ free-pi-cli 0.6.23 的真实行为（pi-ads）：
 - 没有额度字段时返回空 `windows`，不发占位窗口。
 - `resetsAt` 必须是 ISO 字符串或数字。`refill_at` 已经是 ISO；解析失败就整条不写。
 - `/me` 字段：`allowance_credits` / `remaining_credits_today` / `refill_at` / `handle` /
-  `tier`。额度缓存 60 秒，同 token 并发合并。
+  `tier`；新增 `bonus_wallet_credits`/`bonus_credits`（奖励钱包）、`premium_credits`、
+  `remaining_usd_today`+`cap_usd_today`（USD 钱包）、`visible_allowance`。额度缓存 60 秒，同 token 并发合并。
+- 新钱包窗口只给 `balance` 不参与路由排序；`visible_allowance:false` 时今日额度只显示剩余（used 仍参与路由）。
+- 客户端版本协商：`/client-version` 的 `min/latest` 记入 globalThis；发头取 `max(基线, min)`。
+- 签到 `signedDate` 落盘 magpie 配置目录 `freepi-checkin.json`；relay 与 checkin 共用 inflight 闸门。
 - `/me` 的 `user_id` 是 UUID；`handle` 是显示名。
 
 ## 宿主契约（插件侧）

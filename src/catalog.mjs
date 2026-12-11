@@ -1,6 +1,7 @@
 import { modelEntry } from "./provider.mjs"
 import { tokenOf } from "./auth.mjs"
 import { messageOfBody } from "./errors.mjs"
+import { noteClientVersion } from "./state.mjs"
 
 const CATALOG_TTL_MS = 10 * 60_000
 const CATALOG_FAILURE_TTL_MS = 30_000
@@ -83,6 +84,7 @@ export function createCatalogReader({ client, ttlMs = CATALOG_TTL_MS, failureTtl
         const message = messageOfBody(res.data)
         throw new Error(`/client-version HTTP ${res.status}${message ? ` · ${message.slice(0, 120)}` : ""}`)
       }
+      noteClientVersion(res.data)
       return res.data
     })().finally(() => inflight.delete(token))
     inflight.set(token, task)

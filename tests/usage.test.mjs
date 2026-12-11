@@ -97,3 +97,39 @@ test("钱包窗口也带 resetsAt", () => {
   const wallet = buildUsage({ me: { remaining_credits_today: 5, refill_at: "2026-11-13T00:00:00.000Z" } })
   assert.equal(wallet.windows[0].resetsAt, "2026-11-13T00:00:00.000Z")
 })
+
+test("新增钱包：bonus/premium/USD 只给 balance 不参与路由", () => {
+  const usage = buildUsage({
+    me: {
+      allowance_credits: 4000,
+      remaining_credits_today: 4000,
+      bonus_credits: 2000,
+      bonus_wallet_credits: 2000,
+      premium_credits: 0,
+      remaining_usd_today: 0.6,
+      cap_usd_today: 0.4,
+    },
+  })
+  const names = usage.windows.map((w) => w.name)
+  assert.deepEqual(names, ["今日额度", "奖励钱包", "Premium 积分", "今日 USD 额度"])
+  const bonus = usage.windows[1]
+  assert.equal(bonus.balance, 2000)
+  assert.equal(bonus.used, undefined)
+  const usd = usage.windows[3]
+  assert.equal(usd.balance, 0.6)
+  assert.equal(usd.used, undefined)
+  assert.equal(usd.unit, "USD")
+})
+
+test("只有 remaining_usd 没有 cap 时不画 USD 窗口（避免误路由）", () => {
+  const usage = buildUsage({ me: { remaining_credits_today: 5, remaining_usd_today: 1.124 } })
+  assert.equal(usage.windows.length, 1)
+})
+
+test("visible_allowance=false 时今日额度只显示剩余（used 仍参与路由）", () => {
+  const usage = buildUsage({ me: { allowance_credits: 4000, remaining_credits_today: 3000, visible_allowance: false } })
+  const quota = usage.windows[0]
+  assert.equal(quota.display, "3,000 积分")
+  assert.equal(quota.used, 25)
+  assert.equal(quota.limit, 4000)
+})

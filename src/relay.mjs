@@ -2,11 +2,15 @@ import { CLIENT_VERSION, PROVIDER, modelsForProvider, stripModelPrefix } from ".
 import { CODES, asApiError, codeOfBody, errorResponse, messageOfBody } from "./errors.mjs"
 import { sessionIdOf, tokenOf } from "./auth.mjs"
 import { newTurnId } from "./ids.mjs"
+import { effectiveClientVersion, enterRequest, exitRequest } from "./state.mjs"
 
 const MODELS_PATH = /\/models\/?$/u
 const CHAT_PATH = /\/chat\/completions\/?$/u
 const MAX_RETRY_WAIT_MS = 2_000
-const NETWORK_RETRIES = 1
+// POST /chat/completions 绝不因连接层错误重试：首请求可能已在上游跑，
+// 重发会撞单并发 concurrent_session（免费模型虽无双计费，但会自撞）。
+const NETWORK_RETRIES = 0
+const STREAM_IDLE_MS = 120_000
 
 const ACCOUNT_RETRY_CODES = new Set([
   "model_requires_credits",
@@ -30,8 +34,73 @@ function parseErrorBody(text) {
 
 function responseFrom(status, text, headers) {
   const h = new Headers(headers)
+  // body 已 .text() 解码；保留上游的 content-encoding/length 会让下游按 gzip 解明文。
+  h.delete("content-encoding")
+  h.delete("content-length")
+  h.delete("transfer-encoding")
   h.set("content-type", headers?.get?.("content-type") || "application/json; charset=utf-8")
   return new Response(text, { status, headers: h })
+}
+
+// 200 但 body 是错误信封（new-api 栈对 stream 请求回 JSON 错误的常态防御）。
+function errorEnvelopeOf(parsed) {
+  const data = parsed?.data
+  if (!data || typeof data !== "object") return null
+  if (data.error) return data.error
+  if (parsed.code && !Array.isArray(data.choices)) return { message: parsed.message, code: parsed.code }
+  return null
+}
+
+// 流式空闲看门狗：逐块透传（不缓冲不改写），仅旁路监测真实 data: 间隔；
+// 空闲超阈值则取消上游并让流报错，避免首字节后挂死等满总超时。
+function watchStream(res, { idleMs = STREAM_IDLE_MS, now = () => Date.now() } = {}) {
+  const body = res.body
+  if (!body || typeof body.getReader !== "function") return res
+  const reader = body.getReader()
+  let last = now()
+  let settled = false
+  let idleFired = false
+  const timer = setInterval(() => {
+    if (settled) return
+    if (now() - last > idleMs) {
+      idleFired = true
+      settled = true
+      clearInterval(timer)
+      try { reader.cancel() } catch {}
+    }
+  }, Math.max(1, Math.min(idleMs, 1_000)))
+  if (typeof timer.unref === "function") timer.unref()
+  const stream = new ReadableStream({
+    async pull(controller) {
+      try {
+        const { value, done } = await reader.read()
+        if (idleFired) {
+          settled = true
+          clearInterval(timer)
+          controller.error(new Error(`free-pi 流式空闲超过 ${Math.round(idleMs / 1000)}s，已中断`))
+          return
+        }
+        if (done) {
+          settled = true
+          clearInterval(timer)
+          controller.close()
+          return
+        }
+        last = now()
+        controller.enqueue(value)
+      } catch (error) {
+        settled = true
+        clearInterval(timer)
+        controller.error(error)
+      }
+    },
+    cancel(reason) {
+      settled = true
+      clearInterval(timer)
+      try { reader.cancel(reason) } catch {}
+    },
+  })
+  return new Response(stream, { status: res.status, headers: res.headers })
 }
 
 function modelsResponse(models = modelsForProvider()) {
@@ -95,6 +164,8 @@ export function createRelay({
   sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   retryDelayMs = 600,
   maxAttempts = 4,
+  streamIdleMs = STREAM_IDLE_MS,
+  now = () => Date.now(),
 } = {}) {
   if (typeof getAuth !== "function") throw new Error("createRelay 需要 getAuth")
   if (!client) throw new Error("createRelay 需要 client")
@@ -103,7 +174,7 @@ export function createRelay({
     const sessionId = adKeeper?.sessionFor(auth) || sessionIdOf(auth, token)
     const headers = {
       "x-session-id": sessionId,
-      "x-client-version": CLIENT_VERSION,
+      "x-client-version": effectiveClientVersion(CLIENT_VERSION),
       "x-ad-context": "none",
       "x-turn-id": turnId || newTurnId(),
     }
@@ -124,14 +195,28 @@ export function createRelay({
         if (err.status === 504) {
           return errorResponse(504, CODES.upstreamTimeout, `等待 free-pi 超时：${err.message}`)
         }
-        if (attempt <= NETWORK_RETRIES) {
-          await sleepImpl(retryDelayMs)
-          continue
-        }
+        // POST 不重试（NETWORK_RETRIES=0）：连接层错误直接落 503 交宿主换号/重试。
         return errorResponse(503, CODES.upstreamUnavailable, `连接 free-pi 失败：${err.message}`)
       }
 
-      if (res.status === 200) return res
+      if (res.status === 200) {
+        const ctype = res.headers?.get?.("content-type") || ""
+        if (stream && !/event-stream/iu.test(ctype)) {
+          // 200 + 非 SSE：解 body 归一业务码，错误信封不能当流透传（A1）。
+          const text200 = await res.text().catch(() => "")
+          const envelope = errorEnvelopeOf(parseErrorBody(text200))
+          if (envelope) {
+            return errorResponse(
+              Number(envelope.status) || 502,
+              CODES.upstreamError,
+              `free-pi 返回错误信封：${envelope.message || text200.slice(0, 200)}`,
+            )
+          }
+          return new Response(text200, { status: 200, headers: res.headers })
+        }
+        if (stream) return watchStream(res, { idleMs: streamIdleMs, now })
+        return res
+      }
 
       const text = await res.text().catch(() => "")
       const parsed = parseErrorBody(text)
@@ -162,6 +247,18 @@ export function createRelay({
           401,
           CODES.sessionExpired,
           `free-pi 要求重新同意条款，请重新登录：${message || "consent_required"}`,
+        )
+      }
+
+      if (res.status === 403 && /image input is not available/iu.test(message)) {
+        // 账号 tier 不支持图片：账号级可换号（429 短 rest），不做整账号 90s backoff，
+        // 也不搁置模型（纯文本请求仍可用）。
+        return errorResponse(
+          429,
+          CODES.rateLimited,
+          `free-pi 账号${auth?.accountId ? ` ${auth.accountId}` : ""} 不支持 ${model} 的图片输入：`
+            + `${message}；正在尝试其他账号`,
+          { "retry-after": "1" },
         )
       }
 
@@ -313,11 +410,14 @@ export function createRelay({
     }
     if (!turnId) turnId = newTurnId()
 
+    enterRequest()
     try {
       return await sendWithRetry({ auth, token, bodyText, model, stream, signal, turnId })
     } catch (error) {
       const err = asApiError(error)
       return errorResponse(err.status || 502, err.code || CODES.upstreamError, err.message)
+    } finally {
+      exitRequest()
     }
   }
 }

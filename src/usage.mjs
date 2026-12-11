@@ -43,7 +43,9 @@ export function buildUsage({ auth, me } = {}) {
       amount,
       limit: allowance,
       unit: "积分",
-      display: `${fmt(remaining)} / ${fmt(allowance)} 积分`,
+      display: me?.visible_allowance === false
+        ? `${fmt(remaining)} 积分`
+        : `${fmt(remaining)} / ${fmt(allowance)} 积分`,
     }
   } else if (remaining !== undefined) {
     quota = {
@@ -76,6 +78,38 @@ export function buildUsage({ auth, me } = {}) {
       balance: streakDays,
       unit: "天",
       display: bits.join(" · "),
+    })
+  }
+
+  // 新增钱包（上游 /me 扩字段）：只给 balance 不参与路由排序，避免误排。
+  const bonus = finite(me?.bonus_wallet_credits) ?? finite(me?.bonus_credits)
+  if (bonus !== undefined && bonus > 0) {
+    windows.push({
+      name: "奖励钱包",
+      balance: bonus,
+      unit: "积分",
+      display: `${fmt(bonus)} 积分（签到/回访奖励）`,
+    })
+  }
+
+  const premium = finite(me?.premium_credits)
+  if (premium !== undefined) {
+    windows.push({
+      name: "Premium 积分",
+      balance: premium,
+      unit: "积分",
+      display: `${fmt(premium)} 积分`,
+    })
+  }
+
+  const usdRemaining = finite(me?.remaining_usd_today)
+  const usdCap = finite(me?.cap_usd_today)
+  if (usdRemaining !== undefined && usdCap !== undefined) {
+    windows.push({
+      name: "今日 USD 额度",
+      balance: usdRemaining,
+      unit: "USD",
+      display: `$${usdRemaining.toFixed(2)} / 上限 $${usdCap.toFixed(2)}`,
     })
   }
 

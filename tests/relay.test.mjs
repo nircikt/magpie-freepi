@@ -73,7 +73,7 @@ test("/models 由插件自己回答，不打上游", async () => {
   assert.equal(client.chatCalls.length, 0)
 })
 
-test("成功的流式响应原样交回（同一个 Response 对象）", async () => {
+test("成功的流式响应透传（内容/状态/content-type 不变，旁路看门狗不缓冲）", async () => {
   const upstream = sse('data: {"choices":[]}\n\n')
   const client = clientFrom([upstream])
   const { fetch: relay } = relayFor(client)
@@ -84,7 +84,9 @@ test("成功的流式响应原样交回（同一个 Response 对象）", async (
     stream: true,
   }))
 
-  assert.equal(response, upstream)
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get("content-type"), /event-stream/u)
+  assert.equal(await response.text(), 'data: {"choices":[]}\n\n')
   assert.equal(client.chatCalls.length, 1)
   assert.equal(client.chatCalls[0].stream, true)
   assert.equal(JSON.parse(client.chatCalls[0].bodyText).model, "deepseek-v4.1-flash")
@@ -275,4 +277,82 @@ test("网络错误 → 503（可重试），超时 → 504", async () => {
   const slow = await relayFor(slowClient).fetch(CHAT_URL, chatInit({ model: "particle", messages: [] }))
   assert.equal(slow.status, 504)
   assert.equal((await slow.json()).error.code, "upstream_timeout")
+})
+
+test("POST 连接层错误不重试（首请求可能已在上游跑，重发会撞单并发）", async () => {
+  const client = clientFrom([() => Promise.reject(new Error("ECONNRESET"))])
+  const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(response.status, 503)
+  assert.equal(client.chatCalls.length, 1, "POST 只发一次")
+})
+
+test("stream 请求收到 200+JSON 错误信封：归一为错误，不当流透传（A1）", async () => {
+  const client = clientFrom([json({ error: { message: "quota exhausted", code: "insufficient_credits", status: 402 } }, 200)])
+  const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "particle", messages: [], stream: true }))
+  assert.equal(response.status, 402)
+  const body = await response.json()
+  assert.equal(body.error.code, "upstream_error")
+  assert.match(body.error.message, /quota exhausted/u)
+})
+
+test("stream 请求收到 200+JSON 正常 completion：保留 body 回 200", async () => {
+  const completion = { choices: [{ message: { content: "ok" } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }
+  const client = clientFrom([json(completion, 200)])
+  const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "particle", messages: [], stream: true }))
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), completion)
+})
+
+test("403 图片输入不可用：账号级 429 短 rest，不整账号 backoff、不搁置模型", async () => {
+  const client = clientFrom([json({ code: "free_pi_error", message: "image input is not available for this account" }, 403)])
+  const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "glm-5.3-flash", messages: [] }))
+  assert.equal(response.status, 429)
+  const body = await response.json()
+  assert.equal(body.error.code, "rate_limited")
+  assert.match(body.error.message, /图片输入/u)
+  assert.equal(response.headers.get("retry-after"), "1")
+  assert.equal(client.chatCalls.length, 1)
+})
+
+test("透传上游错误时删 content-encoding/length（body 已解码）", async () => {
+  const client = clientFrom([json({ error: { message: "bad" } }, 400, { "content-encoding": "gzip", "content-length": "999" })])
+  const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(response.status, 400)
+  assert.equal(response.headers.get("content-encoding"), null)
+  assert.equal(response.headers.get("content-length"), null)
+})
+
+test("流式空闲看门狗：首块后挂死超阈值则中断流（不等满总超时）", async () => {
+  const hang = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"choices":[]}\n\n'))
+    },
+    pull() {
+      return new Promise(() => {})
+    },
+  })
+  const upstream = new Response(hang, { status: 200, headers: { "content-type": "text/event-stream" } })
+  const client = clientFrom([upstream])
+  const relay = createRelay({
+    getAuth: async () => ({ access: "tok", uid: "uuid-1" }),
+    client,
+    adKeeper: adsStub(),
+    sleepImpl: async () => {},
+    streamIdleMs: 30,
+  })
+  const response = await relay(CHAT_URL, chatInit({ model: "particle", messages: [], stream: true }))
+  assert.equal(response.status, 200)
+  await assert.rejects(() => response.text(), /空闲/u)
+})
+
+test("客户端版本向上协商到上游 min（不低于 min，避免全量 426）", async () => {
+  const { noteClientVersion, resetShared } = await import("../src/state.mjs")
+  resetShared()
+  noteClientVersion({ min: "0.6.40", latest: "0.6.41" })
+  const client = clientFrom([sse('data: {}\n\n')])
+  const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "particle", messages: [], stream: true }))
+  assert.equal(response.status, 200)
+  assert.equal(client.chatCalls[0].headers["x-client-version"], "0.6.40")
+  await response.text()
+  resetShared()
 })

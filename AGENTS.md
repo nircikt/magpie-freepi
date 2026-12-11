@@ -6,7 +6,7 @@
 ## 命令
 
 ```bash
-npm test          # 71 个单元测试
+npm test          # 84 个单元测试
 npm run check     # 入口唯一函数 / 模型能力布尔值 / 无本机路径
 npm run probe     # 真机探测（花少量额度）
 # FREEPI_TOKEN=... node scripts/probe-live.mjs
@@ -26,17 +26,27 @@ npm run probe     # 真机探测（花少量额度）
    - `429 concurrent` → 同账号短退避重试，耗尽后回 `429 rate_limited`，让 magpie 换号；
    - `429/409 concurrent_session` → `/session/reset` 后重试；
    - `402/403/429 ads_required` → 同步补刷广告后重试。
-4. **成功的流式 Response 不读 body**：`src/relay.mjs` 在 `status === 200` 时直接返回，
-   读 SSE 会把流读干。只有非 200 才读文本拿 code/message。
+4. **成功的流式 Response 只透传不缓冲**：`src/relay.mjs` 对 200+SSE 用旁路看门狗逐块转发
+   （不读干、不改写），空闲超 120s 才中断；200+非 SSE（JSON 错误信封）必须解 body 归一，
+   不能当流透传（A1）。只有非 200 才读文本拿 code/message。
 5. **没有 refresh 端点**：token 是 90 天 JWT。不要伪造续期；过期后 401 即可。
 6. **模型表来自官方 CLI 的 `/client-version`**：`src/catalog.mjs` 调
    `GET /client-version`，按 `free` / `usage_x` / `section` / `note` 生成条目，
    过滤 `unavailable: true`（当前是 2 个 Gemini）。拉不到才回退
-   `src/provider.mjs` 的 `MODEL_DEFS`（28 个可用模型）。上下文/输出/reasoning/工具/成本
+   `src/provider.mjs` 的 `MODEL_DEFS`（32 个可用模型，与 2026-12-11 live 对齐）。上下文/输出/reasoning/工具/成本
    按 CLI：**context 200000 / output 32768 / reasoning=true / 工具由 agent 提供 / cost 0**。
    **输入模态不照抄 CLI 的 text**（它走自己的 vision 工具）：`MODEL_INPUTS` 里 4 个模型
    支持图片/视频/音频，其余 text-only。`free` 只给目录里 `free: true` 的 4 个，其余用
    `rate: "xN"`；不要自己从倍率反推免费。
+
+## 0.2.0 新增约束（不要改坏）
+
+7. **版本协商**：`src/state.mjs` 的 globalThis 共享态记 `/client-version` 的 min/latest；
+   relay/checkin 发 `x-client-version = max(CLIENT_VERSION, min)`。不要硬编码低于 min。
+8. **POST 不重试**：relay `NETWORK_RETRIES=0`；连接层错误直接 503 交宿主，重发会撞单并发。
+9. **签到落盘 + 并发闸门**：`signedDate` 写 magpie 配置目录 `freepi-checkin.json`（跨冷启动去重）；
+   relay 与 checkin 共用 globalThis inflight，relay 在途时签到跳过。测试用 `stateDir` 隔离磁盘。
+10. **图片 403 → 429（retry-after 1）**：账号 tier 不支持图片时账号级短 rest，不整账号 backoff、不搁置模型。
 
 ## 文件
 

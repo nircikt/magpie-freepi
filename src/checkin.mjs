@@ -9,14 +9,24 @@
 // 免费模型发一条最小请求，保证 streak 连续、回访奖励不被漏掉。
 //
 // 约束：
-// - 每个自然日（UTC，与 refill_at 对齐）最多成功签到一次；失败按 intervalMs
-//   （默认 1 小时）重试，一天至多 ~24 次，不打扰正常对话；
+// - 每个自然日（UTC，与 refill_at 对齐）最多成功签到一次；signedDate 落盘
+//   （magpie 配置目录 freepi-checkin.json），宿主冷启动跨请求也不重复签；
+// - 失败按 intervalMs（默认 1 小时��重试，一天至多 ~24 次，不打扰正常对话；
+// - 与用户对话共用 globalThis 并发闸门：relay 有在途请求时本轮跳过（单并发账号不抢道）；
 // - 请求复用 relay 的头（x-session-id / x-client-version / x-ad-context / x-turn-id），
 //   与正常对话同一条上游通道；并发冲突（429 concurrent）交给下一轮重试；
 // - 定时器 unref，不阻塞宿主退出。
 
 import { CLIENT_VERSION } from "./provider.mjs"
 import { sessionIdOf, tokenOf } from "./auth.mjs"
+import {
+  effectiveClientVersion,
+  enterRequest,
+  exitRequest,
+  loadSignedDate,
+  requestInFlight,
+  saveSignedDate,
+} from "./state.mjs"
 
 const CHECKIN_MODEL = "particle"
 
@@ -33,7 +43,14 @@ function todayUtc(now) {
   return Number.isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10)
 }
 
-export function createCheckinKeeper({ client, logger, intervalMs = 60 * 60_000, firstDelayMs = 10_000, now = () => new Date() } = {}) {
+export function createCheckinKeeper({
+  client,
+  logger,
+  intervalMs = 60 * 60_000,
+  firstDelayMs = 10_000,
+  now = () => new Date(),
+  stateDir,
+} = {}) {
   if (!client) throw new Error("createCheckinKeeper 需要 client")
 
   const log = (message, level = "info") => {
@@ -47,7 +64,7 @@ export function createCheckinKeeper({ client, logger, intervalMs = 60 * 60_000, 
   let timer = null
   let firstTimer = null
   let getAuth = null
-  let signedDate = ""
+  let signedDate = loadSignedDate(stateDir)
   let lastFailure = ""
   let attempts = 0
   let inFlight = null
@@ -56,8 +73,12 @@ export function createCheckinKeeper({ client, logger, intervalMs = 60 * 60_000, 
     if (!getAuth) return { skipped: "no-auth-loader" }
     const day = todayUtc(now())
     if (!day) return { skipped: "no-date" }
+    // 跨实例/跨冷启动去重：磁盘上别的实例签过 today 就直接跳过。
+    const diskDate = loadSignedDate(stateDir)
+    if (diskDate && diskDate >= signedDate) signedDate = diskDate
     if (signedDate === day) return { skipped: "already-signed" }
     if (inFlight) return inFlight
+    if (requestInFlight()) return { skipped: "busy" }
 
     let auth
     try {
@@ -76,6 +97,7 @@ export function createCheckinKeeper({ client, logger, intervalMs = 60 * 60_000, 
     })
 
     inFlight = (async () => {
+      enterRequest()
       try {
         const res = await client.chat({
           token,
@@ -84,13 +106,14 @@ export function createCheckinKeeper({ client, logger, intervalMs = 60 * 60_000, 
           timeout: 30_000,
           headers: {
             "x-session-id": sessionIdOf(auth),
-            "x-client-version": CLIENT_VERSION,
+            "x-client-version": effectiveClientVersion(CLIENT_VERSION),
             "x-ad-context": "none",
             "x-turn-id": newTurnId(),
           },
         })
         if (res.status === 200) {
           signedDate = day
+          saveSignedDate(stateDir, day)
           lastFailure = ""
           log(`每日签到完成（${day}，尝试 ${attempts} 次）`)
           return { ok: true, day }
@@ -103,6 +126,7 @@ export function createCheckinKeeper({ client, logger, intervalMs = 60 * 60_000, 
         log(`每日签到请求失败：${lastFailure}，稍后重试`, "warn")
         return { ok: false, error: lastFailure }
       } finally {
+        exitRequest()
         inFlight = null
       }
     })()

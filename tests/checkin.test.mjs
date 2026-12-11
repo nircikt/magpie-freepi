@@ -1,11 +1,23 @@
-import { test } from "node:test"
+import { test, beforeEach } from "node:test"
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 
 import { createCheckinKeeper } from "../src/checkin.mjs"
+import { enterRequest, exitRequest, resetShared, loadSignedDate } from "../src/state.mjs"
 import { makeToken } from "./helpers.mjs"
 
 const TOKEN = makeToken({ sub: "uuid-checkin" })
 const AUTH = { access: TOKEN, uid: "uuid-checkin" }
+
+function tempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "freepi-checkin-test-"))
+}
+
+beforeEach(() => {
+  resetShared()
+})
 
 function fakeClient({ status = 200 } = {}) {
   const calls = []
@@ -22,7 +34,7 @@ test("同一天只签到一次；成功后不再发请求", async () => {
   const client = fakeClient()
   let times = 0
   const now = () => new Date(Date.UTC(2026, 11, 7, 1, 0, 0) + times * 60_000)
-  const keeper = createCheckinKeeper({ client, logger: () => {}, now })
+  const keeper = createCheckinKeeper({ client, logger: () => {}, now, stateDir: tempDir() })
   keeper.kick(async () => AUTH)
 
   await keeper.tick()
@@ -38,7 +50,7 @@ test("同一天只签到一次；成功后不再发请求", async () => {
 test("跨天（UTC）后重新签到", async () => {
   const client = fakeClient()
   let nowValue = new Date(Date.UTC(2026, 11, 7, 12, 0, 0))
-  const keeper = createCheckinKeeper({ client, logger: () => {}, now: () => nowValue })
+  const keeper = createCheckinKeeper({ client, logger: () => {}, now: () => nowValue, stateDir: tempDir() })
   keeper.kick(async () => AUTH)
 
   await keeper.tick()
@@ -51,7 +63,7 @@ test("跨天（UTC）后重新签到", async () => {
 
 test("签到请求带 relay 同款请求头与 session id", async () => {
   const client = fakeClient()
-  const keeper = createCheckinKeeper({ client, logger: () => {}, now: () => new Date(Date.UTC(2026, 11, 7)) })
+  const keeper = createCheckinKeeper({ client, logger: () => {}, now: () => new Date(Date.UTC(2026, 11, 7)), stateDir: tempDir() })
   keeper.kick(async () => AUTH)
 
   await keeper.tick()
@@ -64,7 +76,7 @@ test("签到请求带 relay 同款请求头与 session id", async () => {
 
 test("失败不标记签到，下一轮重试", async () => {
   const client = fakeClient({ status: 503 })
-  const keeper = createCheckinKeeper({ client, logger: () => {}, now: () => new Date(Date.UTC(2026, 11, 7)) })
+  const keeper = createCheckinKeeper({ client, logger: () => {}, now: () => new Date(Date.UTC(2026, 11, 7)), stateDir: tempDir() })
   keeper.kick(async () => AUTH)
 
   const first = await keeper.tick()
@@ -78,7 +90,7 @@ test("失败不标记签到，下一轮重试", async () => {
 
 test("未登录时跳过", async () => {
   const client = fakeClient()
-  const keeper = createCheckinKeeper({ client, logger: () => {}, now: () => new Date(Date.UTC(2026, 11, 7)) })
+  const keeper = createCheckinKeeper({ client, logger: () => {}, now: () => new Date(Date.UTC(2026, 11, 7)), stateDir: tempDir() })
   keeper.kick(async () => ({}))
 
   const result = await keeper.tick()
@@ -93,9 +105,43 @@ test("models 先 kick（无 auth）后再 kick(getAuth)：补排首次试跑，�
     logger: () => {},
     firstDelayMs: 20,
     now: () => new Date(Date.UTC(2026, 11, 7)),
+    stateDir: tempDir(),
   })
   keeper.kick() // models 钩子先到：还没有 auth
   keeper.kick(async () => AUTH) // loader 随后到：拿到 auth 后必须能补一次试跑
   await new Promise((resolve) => setTimeout(resolve, 80))
+  assert.equal(client.calls.length, 1)
+})
+
+test("signedDate 落盘：跨冷启动（新实���读磁盘）同日不重复签", async () => {
+  const dir = tempDir()
+  const day = new Date(Date.UTC(2026, 11, 7))
+  const a = createCheckinKeeper({ client: fakeClient(), logger: () => {}, now: () => day, stateDir: dir })
+  a.kick(async () => AUTH)
+  await a.tick()
+  assert.equal(loadSignedDate(dir), "2026-12-07")
+
+  // 模拟宿主冷启动：全新实例，同 stateDir
+  const clientB = fakeClient()
+  const b = createCheckinKeeper({ client: clientB, logger: () => {}, now: () => day, stateDir: dir })
+  b.kick(async () => AUTH)
+  const result = await b.tick()
+  assert.equal(result.skipped, "already-signed")
+  assert.equal(clientB.calls.length, 0)
+})
+
+test("relay 有在途请求时签到跳过（单并发不抢道）", async () => {
+  const client = fakeClient()
+  const keeper = createCheckinKeeper({ client, logger: () => {}, now: () => new Date(Date.UTC(2026, 11, 7)), stateDir: tempDir() })
+  keeper.kick(async () => AUTH)
+
+  enterRequest() // 模拟用户对话在途
+  const busy = await keeper.tick()
+  assert.equal(busy.skipped, "busy")
+  assert.equal(client.calls.length, 0)
+  exitRequest()
+
+  const ok = await keeper.tick()
+  assert.equal(ok.ok, true)
   assert.equal(client.calls.length, 1)
 })
