@@ -113,7 +113,7 @@ test("models 先 kick（无 auth）后再 kick(getAuth)：补排首次试跑，�
   assert.equal(client.calls.length, 1)
 })
 
-test("signedDate 落盘：跨冷启动（新实���读磁盘）同日不重复签", async () => {
+test("signedDate 落盘：跨冷启动（新实例读磁盘）同日不重复签", async () => {
   const dir = tempDir()
   const day = new Date(Date.UTC(2026, 11, 7))
   const a = createCheckinKeeper({ client: fakeClient(), logger: () => {}, now: () => day, stateDir: dir })

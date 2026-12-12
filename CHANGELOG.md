@@ -1,3 +1,6 @@
+## 0.2.6 — 2026-12-12
+
+- 修复 4 处 U+FFFD 乱码（src/checkin.mjs、tests/checkin.test.mjs、CHANGELOG.md 两行）；UTF-8 文本完整性恢复，测试 91/91、check 通过。
 ## 0.2.5 — 2026-12-12
 
 - R17-5：`account_review` 终局原来不看状态码 —— 任何 message 里出现 "contact support" 的响应（含 5xx 抖动）
@@ -19,7 +22,7 @@
 
 ## 0.2.3 — 2026-12-11
 
-- **消除签到并发竞态窗口**：原来"看在途请求"与"登记自己"之间隔着 `await getAuth()`，期间 relay 插入会两者同发���现把复查移入 inFlight 异步体开头、与 `enterRequest()` 之间不留 await（单线程下原子），竞态窗口归零。外层快检保留作 fast-path。
+- **消除签到并发竞态窗口**：原来"看在途请求"与"登记自己"之间隔着 `await getAuth()`，期间 relay 插入会两者同发，现把复查移入 inFlight 异步体开头、与 `enterRequest()` 之间不留 await（单线程下原子），竞态窗口归零。外层快检保留作 fast-path。
 - 测试 87 → **88**（新增 getAuth 期间 relay 才插入仍跳过一例）。
 - 说明：`providers.json` 磁盘延迟落盘 / 重装后即刻 provider on 的重载竞态属 magpie 主程序行为，插件不可修；缓解=重载 settle 后重试（已 documented）。
 
@@ -34,7 +37,7 @@
 **0.2.0 部署后全面自检，修复两处回归/缺口（86 测试全绿）。**
 
 - **修复 200+非SSE 重建 Response 复制上游压缩头**：该路径 body 已 `.text()` 解码，却保留 `content-encoding/content-length`（P2-7 同类漏在新路径）。改用 `responseFrom()` 统一删压缩头。
-- **修复看门狗续期口径**：原来对任何块��含 `: keepalive` 注释）都续期，挂死会被心跳掩盖；现只认真实 `data:` 行续期（skill C4），keepalive 不续期。
+- **修复看门狗续期口径**：原来对任何块（含 `: keepalive` 注释）都续期，挂死会被心跳掩盖；现只认真实 `data:` 行续期（skill C4），keepalive 不续期。
 - 426 提示语改用协商后的实际发送版本（`effectiveClientVersion`），不再硬写基线。
 - 清理死常量 `NETWORK_RETRIES`（POST 不重试已为默认行为）。
 - 测试 84 → **86**（新增 200 非SSE 压缩头清理、keepalive 不续期两例）。

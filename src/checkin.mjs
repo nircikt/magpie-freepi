@@ -11,7 +11,7 @@
 // 约束：
 // - 每个自然日（UTC，与 refill_at 对齐）最多成功签到一次；signedDate 落盘
 //   （magpie 配置目录 freepi-checkin.json），宿主冷启动跨请求也不重复签；
-// - 失败按 intervalMs（默认 1 小时��重试，一天至多 ~24 次，不打扰正常对话；
+// - 失败按 intervalMs（默认 1 小时）重试，一天至多 ~24 次，不打扰正常对话；
 // - 与用户对话共用 globalThis 并发闸门：relay 有在途请求时本轮跳过（单并发账号不抢道）；
 // - 请求复用 relay 的头（x-session-id / x-client-version / x-ad-context / x-turn-id），
 //   与正常对话同一条上游通道；并发冲突（429 concurrent）交给下一轮重试；
