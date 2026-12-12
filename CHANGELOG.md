@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.8 - 2026-12-12
+
+- 换用 freepi.ai 官网图标（蓝橙 π + 终端提示符），替换原先自绘的紫色 π；package.json magpie.icon 与 src/provider.mjs ICON 同步。
+
 ## 0.2.7 - 2026-12-12
 
 - R19 全面自检修复批次。
