@@ -159,18 +159,21 @@ test("401 → session_expired（让 magpie 标记账号）", async () => {
   assert.match(body.error.message, /登录/u)
 })
 
-test("403 model_requires_credits → 429（换一个账号可能就能用）", async () => {
+test("403 model_requires_credits → 403 + kept（模型级搁置，账号保持登录）", async () => {
   const client = clientFrom([
     json({ code: "model_requires_credits", message: "This model is for credit users." }, 403),
   ])
   const { fetch: relay } = relayFor(client)
 
+  // R17-6: 这是模型级终局，不是账号限流。回 429 会让宿主把同一请求反复重打（本机只有一个账号），
+  // 契约里的模型级错误是 403/404 + kept：只搁置这个模型、账号继续可用。
   const response = await relay(CHAT_URL, chatInit({ model: "kimi-k3.1-pro", messages: [] }))
-  assert.equal(response.status, 429)
+  assert.equal(response.status, 403)
   const body = await response.json()
-  assert.equal(body.error.code, "rate_limited")
+  assert.equal(body.error.code, "invalid_request")
   assert.match(body.error.message, /kimi-k3\.1-pro/u)
   assert.match(body.error.message, /credit users/u)
+  assert.equal(response.headers.get("x-magpie-sign-in"), "kept")
   assert.equal(client.chatCalls.length, 1)
 })
 
@@ -204,13 +207,14 @@ test("426 / upgrade_required → 503，提示更新客户端而不是裸 426", a
   assert.equal(response.headers.get("retry-after"), "3600")
 })
 
-test("403 premium_allowance / reward_required 也按账号级 429 处理", async () => {
+test("403 premium_allowance / reward_required 也是模型级终局 → 403 + kept", async () => {
   for (const code of ["premium_allowance", "reward_required"]) {
     const client = clientFrom([json({ code, message: "switch to the default model" }, 403)])
     const { fetch: relay } = relayFor(client)
     const response = await relay(CHAT_URL, chatInit({ model: "kimi-k3.1-pro", messages: [] }))
-    assert.equal(response.status, 429, code)
-    assert.equal((await response.json()).error.code, "rate_limited", code)
+    assert.equal(response.status, 403, code)
+    assert.equal((await response.json()).error.code, "invalid_request", code)
+    assert.equal(response.headers.get("x-magpie-sign-in"), "kept", code)
   }
 })
 
@@ -303,14 +307,15 @@ test("stream 请求收到 200+JSON 正常 completion：保留 body 回 200", asy
   assert.deepEqual(await response.json(), completion)
 })
 
-test("403 图片输入不可用：账号级 429 短 rest，不整账号 backoff、不搁置模型", async () => {
+test("403 图片输入不可用：请求级 400，不做账号 backoff、不搁置模型", async () => {
   const client = clientFrom([json({ code: "free_pi_error", message: "image input is not available for this account" }, 403)])
   const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "glm-5.3-flash", messages: [] }))
-  assert.equal(response.status, 429)
+  // R17-6: 确定性请求级错误。429 会让宿主把同一个带图请求反复重打；400 不重试也不搁置模型。
+  assert.equal(response.status, 400)
   const body = await response.json()
-  assert.equal(body.error.code, "rate_limited")
+  assert.equal(body.error.code, "invalid_request")
   assert.match(body.error.message, /图片输入/u)
-  assert.equal(response.headers.get("retry-after"), "1")
+  assert.equal(response.headers.get("retry-after"), null)
   assert.equal(client.chatCalls.length, 1)
 })
 
@@ -353,12 +358,12 @@ test("403 图片输入不可用：摘掉图片片段按纯文本重试，返回�
   assert.equal(JSON.stringify(second).includes("image_url"), false)
 })
 
-test("403 图片输入不可用：没有图片片段可摘时仍按账号级 429 返回", async () => {
+test("403 图片输入不可用：没有图片片段可摘时按请求级 400 返回", async () => {
   const client = clientFrom([json({ code: "free_pi_error", message: "image input is not available for this account" }, 403)])
   const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "glm-5.3-flash", messages: [] }))
-  assert.equal(response.status, 429)
+  assert.equal(response.status, 400)
   const body = await response.json()
-  assert.equal(body.error.code, "rate_limited")
+  assert.equal(body.error.code, "invalid_request")
   assert.equal(client.chatCalls.length, 1)
 })
 

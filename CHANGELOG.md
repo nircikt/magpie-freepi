@@ -1,3 +1,14 @@
+## 0.2.5 — 2026-12-12
+
+- R17-5：`account_review` 终局原来不看状态码 —— 任何 message 里出现 "contact support" 的响应（含 5xx 抖动）
+  都会被写成 429 + `retry-after: 3600`，一次可恢复的抖动等于把账号锁一天。现在只有 403/429 才算账号状态问题，
+  其余按原状态透传。
+- R17-6：模型级终局不再伪装成限流。`model_requires_credits` / `premium_allowance` / `reward_required`
+  → 403 + `X-Magpie-Sign-In: kept`（只搁置该模型；原来 429「正在尝试其他账号」在本机单账号下只会把同一
+  请求反复重打）；图片输入不可用（摘图重发仍 403）→ 400 `invalid_request`（请求级：不重试、不搁置模型）。
+- R17-4：`stripImageParts` 只摘**图片**片段且只动 user 轮。原来把 audio/video 一起摘掉、连 assistant/tool
+  轮的历史也改，等于悄悄改写用户请求。
+- 测试：91/91 通过；`scripts/check.mjs` 形状检查通过。
 # Changelog
 
 ## 0.2.4 — 2026-12-12

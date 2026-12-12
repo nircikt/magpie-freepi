@@ -128,16 +128,18 @@ async function readRequestBody(input, init) {
   return ""
 }
 
-// 把 messages 里的图片/音频/视频片段摘掉，只留文本 —— 账号 tier 不支持图片时的降级路径。
+// 只在账号 tier 拒绝图片输入时摘掉「图片」片段，只留文本 —— 降级路径。
 // 返回新 body（不改入参）与被摘掉的片段数；没有可摘的就 changed=false。
-const MEDIA_PART_TYPES = new Set(["image_url", "image", "input_image", "audio", "input_audio", "video", "video_url"])
+// 只认图片类型：audio/video 与本降级无关，一并摘掉会悄悄改变用户请求（审计 R17-4）。
+const IMAGE_PART_TYPES = new Set(["image_url", "image", "input_image"])
 
-function partIsMedia(part) {
+function partIsImage(part) {
   if (!part || typeof part !== "object") return false
   const type = String(part.type ?? "").toLowerCase()
-  if (MEDIA_PART_TYPES.has(type)) return true
-  // 老式 OpenAI 结构：没有 type，但带 image_url 字段
-  return Object.keys(part).some((k) => MEDIA_PART_TYPES.has(k.toLowerCase()))
+  // 有 type 就严格按 type 判，别再按「带某个键」猜——工具结果/输出结构里也可能出现同名字段。
+  if (type) return IMAGE_PART_TYPES.has(type)
+  // 老式 OpenAI 结构：没有 type，但顶层带 image_url / input_image 字段
+  return Object.keys(part).some((k) => IMAGE_PART_TYPES.has(k.toLowerCase()))
 }
 
 export function stripImageParts(body) {
@@ -147,8 +149,10 @@ export function stripImageParts(body) {
   let dropped = 0
   const messages = body.messages.map((msg) => {
     if (!msg || typeof msg !== "object" || !Array.isArray(msg.content)) return msg
+    // 只动用户轮：图片由用户发来，历史里的 assistant/tool 片段按原样保留。
+    if (msg.role && String(msg.role).toLowerCase() !== "user") return msg
     const kept = msg.content.filter((part) => {
-      if (partIsMedia(part)) { dropped += 1; return false }
+      if (partIsImage(part)) { dropped += 1; return false }
       return true
     })
     if (kept.length === msg.content.length) return msg
@@ -295,7 +299,11 @@ export function createRelay({
         )
       }
 
-      if (code === "account_review" || /account is under review|contact support/iu.test(message)) {
+      // 审计 R17-5：这一支原来不看状态码，任何 message 里出现 "contact support" 的响应（含 5xx 抖动）
+      // 都会被当成账号被审核 → 429 + retry-after 3600，把一次可恢复的抖动写成一天不可用。
+      // 只有 403/429 这种带业务码的终局响应才算账号状态问题，其余按原状态透传。
+      const reviewStatus = res.status === 403 || res.status === 429
+      if ((code === "account_review" || /account is under review|contact support/iu.test(message)) && reviewStatus) {
         // 上游风控终局：账号被审核，重登/重试都过不去。明说「额度不足」触发路由器的 brokeWords，
         // 避免被当 rate-limited 反复重试；signIn 保持 kept（凭据没坏，是账号状态问题）。
         return errorResponse(
@@ -320,22 +328,26 @@ export function createRelay({
           imagesDropped = stripped.dropped
           continue
         }
+        // 审计 R17-6：这是确定性的「这次请求的图片不被支持」，不是限流。原来回 429 会让宿主把同一个
+        // 带图请求继续重打（本机只有一个账号，重试必然撞同一面墙）。400 是请求级错误：宿主不重试、
+        // 也不会把模型搁置，用户看到的就是真实原因。
         return errorResponse(
-          429,
-          CODES.rateLimited,
-          `free-pi 账号${auth?.accountId ? ` ${auth.accountId}` : ""} 不支持 ${model} 的图片输入：`
+          400,
+          CODES.invalidRequest,
+          `free-pi 账号${auth?.accountId ? ` ${auth.accountId}` : ""} 不支持 ${model} 的图片输入（不是限流）：`
             + `${message}${imagesDropped ? `；已去掉 ${imagesDropped} 个图片片段重发仍失败` : ""}`,
-          { "retry-after": "1" },
         )
       }
 
       if (res.status === 403 && ACCOUNT_RETRY_CODES.has(code)) {
+        // 审计 R17-6：模型级终局（该模型需要购买 credits / 需要奖励额度）。按契约用 403 + kept：
+        // 只搁置这一个模型、账号保持登录，宿主不会把它当限流反复重打。
         return errorResponse(
-          429,
-          CODES.rateLimited,
-          `free-pi 账号${auth?.accountId ? ` ${auth.accountId}` : ""} 不能用 ${model}：`
-            + `${message || "该模型需要购买 credits"}；正在尝试其他账号`,
-          { "retry-after": "1" },
+          403,
+          CODES.invalidRequest,
+          `free-pi 账号${auth?.accountId ? ` ${auth.accountId}` : ""} 不能用 ${model}（不是限流，账号凭据正常）：`
+            + `${message || "该模型需要购买 credits"}；换一个模型即可`,
+          { "X-Magpie-Sign-In": "kept" },
         )
       }
 
