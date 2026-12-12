@@ -38,7 +38,8 @@
 |---|---|---|
 | `200` | 原样 `Response` | 流式 body 不读，直接交给宿主 |
 | `200` + 非 SSE（stream 请求） | 解 body 归一 | 错误信封映射为错误 Response（A1）；正常 completion 保留 body 回 200 |
-| `403` + `image input is not available` | `429 rate_limited`（retry-after 1） | 账号 tier 不支持图片：账号级短 rest，不整账号 backoff、不搁置模型 |
+| `403` + `image input is not available` | 摘图后按纯文本重试 1 次；摘图后仍失败 → `429 rate_limited`（retry-after 1） | 账号 tier 不支持图片：先把图片/音视频片段摘掉保住文字回答，不整账号 backoff、不搁置模型 |
+| `403` + `code: "account_review"` | `429 rate_limited`（retry-after 3600，`X-Magpie-Sign-In: kept`） | 账号被审核，重试/重登都过不去；文案含「额度不足」让网关按额度耗尽路由，凭据保留不误标失效 |
 | `401` | `401 session_expired` | 让 magpie 标记这个账号 |
 | `429` + `code: "concurrent"` | 短退避重试 3 次；仍失败 → `429 rate_limited` | 上游 `Retry-After` 超过 2 秒时直接回 429，让宿主换号 |
 | `409/429` + `code: "concurrent_session"` | `/session/reset` 后重试 2 次；仍失败 → `429 rate_limited` | reset 失败也继续重试 |

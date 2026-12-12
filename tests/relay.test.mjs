@@ -314,6 +314,54 @@ test("403 图片输入不可用：账号级 429 短 rest，不整账号 backoff�
   assert.equal(client.chatCalls.length, 1)
 })
 
+test("403 account_review：审核终局按额度不足路由，带 kept 与长 retry-after", async () => {
+  const client = clientFrom([json({ code: "account_review", message: "this account is under review; contact support" }, 403)])
+  const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "glm-5.3-flash", messages: [] }))
+  assert.equal(response.status, 429)
+  const body = await response.json()
+  assert.match(body.error.message, /额度不足/u)
+  assert.match(body.error.message, /审核/u)
+  assert.equal(response.headers.get("retry-after"), "3600")
+  assert.equal(response.headers.get("X-Magpie-Sign-In"), "kept")
+  assert.equal(client.chatCalls.length, 1)
+})
+
+test("403 图片输入不可用：摘掉图片片段按纯文本重试，返回真实回答", async () => {
+  const answer = { id: "chatcmpl-x", object: "chat.completion", choices: [{ message: { role: "assistant", content: "文字部分我看到了" } }] }
+  let calls = 0
+  const client = {
+    chatCalls: [],
+    resetCalls: [],
+    async chat(args) {
+      client.chatCalls.push(args)
+      calls += 1
+      if (calls === 1) return json({ code: "free_pi_error", message: "image input is not available for this account" }, 403)
+      return json(answer, 200)
+    },
+    async sessionReset() { return json({ released: true }) },
+  }
+  const messages = [{ role: "user", content: [
+    { type: "text", text: "这张图里是什么" },
+    { type: "image_url", image_url: { url: "base64,AAAA" } },
+  ] }]
+  const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "glm-5.3-flash", messages }))
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), answer)
+  assert.equal(client.chatCalls.length, 2)
+  const second = JSON.parse(client.chatCalls[1].bodyText)
+  assert.equal(second.messages[0].content, "这张图里是什么")
+  assert.equal(JSON.stringify(second).includes("image_url"), false)
+})
+
+test("403 图片输入不可用：没有图片片段可摘时仍按账号级 429 返回", async () => {
+  const client = clientFrom([json({ code: "free_pi_error", message: "image input is not available for this account" }, 403)])
+  const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "glm-5.3-flash", messages: [] }))
+  assert.equal(response.status, 429)
+  const body = await response.json()
+  assert.equal(body.error.code, "rate_limited")
+  assert.equal(client.chatCalls.length, 1)
+})
+
 test("透传上游错误时删 content-encoding/length（body 已解码）", async () => {
   const client = clientFrom([json({ error: { message: "bad" } }, 400, { "content-encoding": "gzip", "content-length": "999" })])
   const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "particle", messages: [] }))

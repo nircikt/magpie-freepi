@@ -128,6 +128,46 @@ async function readRequestBody(input, init) {
   return ""
 }
 
+// 把 messages 里的图片/音频/视频片段摘掉，只留文本 —— 账号 tier 不支持图片时的降级路径。
+// 返回新 body（不改入参）与被摘掉的片段数；没有可摘的就 changed=false。
+const MEDIA_PART_TYPES = new Set(["image_url", "image", "input_image", "audio", "input_audio", "video", "video_url"])
+
+function partIsMedia(part) {
+  if (!part || typeof part !== "object") return false
+  const type = String(part.type ?? "").toLowerCase()
+  if (MEDIA_PART_TYPES.has(type)) return true
+  // 老式 OpenAI 结构：没有 type，但带 image_url 字段
+  return Object.keys(part).some((k) => MEDIA_PART_TYPES.has(k.toLowerCase()))
+}
+
+export function stripImageParts(body) {
+  if (!body || typeof body !== "object" || !Array.isArray(body.messages)) {
+    return { changed: false, body, dropped: 0 }
+  }
+  let dropped = 0
+  const messages = body.messages.map((msg) => {
+    if (!msg || typeof msg !== "object" || !Array.isArray(msg.content)) return msg
+    const kept = msg.content.filter((part) => {
+      if (partIsMedia(part)) { dropped += 1; return false }
+      return true
+    })
+    if (kept.length === msg.content.length) return msg
+    if (kept.length === 0) {
+      // 整条只剩图片：留一句占位文本，避免上游收到空 content
+      return { ...msg, content: "[图片已省略：当前账号不支持图片输入]" }
+    }
+    // 只剩纯文本片段时压成字符串，兼容只认字符串的上游
+    const allText = kept.every((p) => typeof p === "string" || p?.type === "text")
+    if (allText) {
+      const text = kept.map((p) => (typeof p === "string" ? p : String(p.text ?? ""))).filter(Boolean).join("\n")
+      return { ...msg, content: text }
+    }
+    return { ...msg, content: kept }
+  })
+  if (dropped === 0) return { changed: false, body, dropped: 0 }
+  return { changed: true, body: { ...body, messages }, dropped }
+}
+
 function retryAfterMs(headers, fallback = 0) {
   const raw = headers?.get?.("retry-after")
   if (!raw) return fallback
@@ -171,7 +211,7 @@ export function createRelay({
   if (typeof getAuth !== "function") throw new Error("createRelay 需要 getAuth")
   if (!client) throw new Error("createRelay 需要 client")
 
-  async function sendWithRetry({ auth, token, bodyText, model, stream, signal, turnId }) {
+  async function sendWithRetry({ auth, token, body, bodyText, model, stream, signal, turnId }) {
     const sessionId = adKeeper?.sessionFor(auth) || sessionIdOf(auth, token)
     const headers = {
       "x-session-id": sessionId,
@@ -179,6 +219,10 @@ export function createRelay({
       "x-ad-context": "none",
       "x-turn-id": turnId || newTurnId(),
     }
+    // 图片降级：账号 tier 不支持图片时，把图片片段摘掉按纯文本重发一次（见下方 403 分支）。
+    let currentBody = body
+    let imageStripped = false
+    let imagesDropped = 0
     let last = null
     let adsRetried = false
     let resets = 0
@@ -251,14 +295,36 @@ export function createRelay({
         )
       }
 
+      if (code === "account_review" || /account is under review|contact support/iu.test(message)) {
+        // 上游风控终局：账号被审核，重登/重试都过不去。明说「额度不足」触发路由器的 brokeWords，
+        // 避免被当 rate-limited 反复重试；signIn 保持 kept（凭据没坏，是账号状态问题）。
+        return errorResponse(
+          429,
+          CODES.rateLimited,
+          `free-pi 账号${auth?.accountId ? ` ${auth.accountId}` : ""} 正在审核中，额度不足（余额暂不可用）：`
+            + `${message || "account_review"}；请换账号，不是限流`,
+          { "retry-after": "3600", "X-Magpie-Sign-In": "kept" },
+        )
+      }
+
       if (res.status === 403 && /image input is not available/iu.test(message)) {
-        // 账号 tier 不支持图片：账号级可换号（429 短 rest），不做整账号 90s backoff，
-        // 也不搁置模型（纯文本请求仍可用）。
+        // 账号 tier 不支持图片。旧行为：直接 429「正在尝试其他账号」——但本机只有这一个账号，
+        // 宿主只会把同一个带图请求再打一次，于是每轮都撞同一面墙（sentinel 实测 freepi 80/120 错、
+        // 样例全是这行文案）。真实可用的语义是：把图片从 messages 里摘掉、按纯文本重发一次，
+        // 让用户至少拿到文字回答；只有摘图后仍失败才如实报错。
+        const stripped = stripImageParts(currentBody)
+        if (stripped.changed && !imageStripped && attempt < maxAttempts) {
+          imageStripped = true
+          currentBody = stripped.body
+          bodyText = JSON.stringify(currentBody)
+          imagesDropped = stripped.dropped
+          continue
+        }
         return errorResponse(
           429,
           CODES.rateLimited,
           `free-pi 账号${auth?.accountId ? ` ${auth.accountId}` : ""} 不支持 ${model} 的图片输入：`
-            + `${message}；正在尝试其他账号`,
+            + `${message}${imagesDropped ? `；已去掉 ${imagesDropped} 个图片片段重发仍失败` : ""}`,
           { "retry-after": "1" },
         )
       }
@@ -413,7 +479,7 @@ export function createRelay({
 
     enterRequest()
     try {
-      return await sendWithRetry({ auth, token, bodyText, model, stream, signal, turnId })
+      return await sendWithRetry({ auth, token, body, bodyText, model, stream, signal, turnId })
     } catch (error) {
       const err = asApiError(error)
       return errorResponse(err.status || 502, err.code || CODES.upstreamError, err.message)

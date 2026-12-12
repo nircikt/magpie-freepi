@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.4 — 2026-12-12
+
+- **图片输入 403 不再死循环**：账号 tier 报 `image input is not available` 时，插件先摘掉 messages 里的图片/音频/视频片段按纯文本重发一次；摘图后拿到 200 就给用户真实文字回答，只有摘图后仍失败才按账号级 429 返回。修复 sentinel 实测 80/120 错误全是「同一带图请求被宿主反复重试、插件从不降级」的循环。
+- **`403 account_review` 终局映射**：`this account is under review; contact support` 映射为 429 + `retry-after: 3600` + `X-Magpie-Sign-In: kept`，错误文案含「额度不足」让网关按额度耗尽路由（不再当普通 403 反复打），同时保留凭据不误标账号失效。
+- 测试 88 → **91**（新增摘图重发成功 / 无可摘片段仍 429 / account_review 终局三例）。
+
 ## 0.2.3 — 2026-12-11
 
 - **消除签到并发竞态窗口**：原来"看在途请求"与"登记自己"之间隔着 `await getAuth()`，期间 relay 插入会两者同发���现把复查移入 inFlight 异步体开头、与 `enterRequest()` 之间不留 await（单线程下原子），竞态窗口归零。外层快检保留作 fast-path。
