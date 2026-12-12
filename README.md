@@ -39,7 +39,7 @@ token 是 90 天 JWT；**上游没有续期端点**，过期后重新登录即�
 
 模型表不是写死的：`provider.models` 调用官方 CLI 的 `GET /client-version`（0.6.28）
 拿目录，按官方字段 `free` / `usage_x` / `section` / `note` 生成；拉不到才回退
-`src/provider.mjs` 的 `MODEL_DEFS`（与 2026-11-22 的目录一致，28 个可用模型）。
+`src/provider.mjs` 的 `MODEL_DEFS`（与 2026-11-22 的目录一致，33 个可用模型）。
 
 官方 CLI 的 provider 配置对所有模型一视同仁：
 
@@ -127,7 +127,7 @@ token 是 90 天 JWT；**上游没有续期端点**，过期后重新登录即�
 在仓库根目录运行：
 
 ```bash
-npm test          # 70 个单元测试（登录 / 签到 / 广告 / 重试 / 额度窗口）
+npm test          # 91 个单元测试（登录 / 签到 / 广告 / 重试 / 额度窗口）
 npm run check     # 交付形状检查（入口唯一函数、模型能力布尔值、无本机路径）
 npm run probe     # 真机探测（会花少量额度）
 

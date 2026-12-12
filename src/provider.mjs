@@ -30,7 +30,7 @@ export const MODEL_DEFS = Object.freeze([
   { id: "particle", name: "Particle-1", free: true, default: true },
   { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", free: true },
   { id: "glm-5.3-flash", name: "GLM 5.3 Flash", free: true },
-  { id: "savant-1.4", name: "Savant 1.4", free: true },
+  { id: "savant-1.4", name: "Savant 1.4", rate: "x24" },
 
   { id: "abliterated-large-flash", name: "Abliterated Large Flash · Defense", rate: "x24" },
   { id: "abliterated-large-v2", name: "Abliterated Large V2 · Defense", rate: "x73" },
@@ -45,6 +45,7 @@ export const MODEL_DEFS = Object.freeze([
   { id: "glm-4.7-flash-heretic", name: "GLM 4.7 Flash Heretic · Defense", rate: "x24" },
   { id: "glm-5.4", name: "GLM 5.4", rate: "x9.2" },
   { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", rate: "x51" },
+  { id: "gpt-6.3-astra", name: "GPT-6.3 Astra", free: true },
   { id: "gpt-oss-20b", name: "GPT-OSS 20B", rate: "x0.2" },
   { id: "hy4-flash", name: "Hy4 Flash", rate: "x0.2" },
   { id: "inkling-2-mini", name: "Inkling 2 Mini", rate: "x0.5" },
@@ -92,7 +93,8 @@ export function modelEntry(def) {
       toolcall: true,
       attachment,
       input: { ...flags },
-      output: { text: true },
+      // R19-B9：output 五类布尔齐全，避免宿主回退 models.dev 投票误判能力
+    output: { text: true, image: false, audio: false, video: false, pdf: false },
     },
     cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
   }

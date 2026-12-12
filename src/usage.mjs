@@ -140,8 +140,16 @@ export function createUsageReader({ client, adKeeper, ttlMs = ME_TTL_MS, now = (
     if (running) return running
     const task = (async () => {
       const res = await client.me(token)
-      if (res.status === 401 || res.status === 403) {
+      if (res.status === 401) {
         throw new ApiError(`登录已失效，请重新登录${detailOf(res)}`, { status: 401, code: CODES.sessionExpired })
+      }
+      // R19-B4：403 是账号审核/权益/地域这类「凭据有效但没权限」，不是登录失效。
+      // 旧写法把 403 也当 401，signIn 会单向变 expired，一次 403 就把有效凭据标死。
+      if (res.status === 403) {
+        throw new ApiError(`free-pi 拒绝读取账号信息（403，账号状态/权益问题，凭据未失效）${detailOf(res)}`, {
+          status: 403,
+          code: "forbidden",
+        })
       }
       if (res.status !== 200 || !res.data) {
         throw upstreamFailure("读取 free-pi 额度失败", res)
@@ -161,7 +169,8 @@ export function createUsageReader({ client, adKeeper, ttlMs = ME_TTL_MS, now = (
 
     const hit = cache.get(token)
     if (hit && now() < hit.until) {
-      return buildUsage({ auth, me: hit.me })
+      if (hit.me) return buildUsage({ auth, me: hit.me })
+      return { error: hit.error || "读取 free-pi 额度失败（短时间缓存）", windows: [] }
     }
 
     try {
@@ -175,7 +184,11 @@ export function createUsageReader({ client, adKeeper, ttlMs = ME_TTL_MS, now = (
         return { error: "登录已失效，请重新登录", signIn: "expired", windows: [] }
       }
       if (hit?.me) return buildUsage({ auth, me: hit.me })
-      return { error: String(error?.message ?? error), windows: [] }
+      // R19-B15：失败写 5s 负缓存，避免宿主每次渲染卡片都重打 /me（实测 3 读 3 调用）。
+      const forbidden = error instanceof ApiError && error.status === 403
+      const message = String(error?.message ?? error)
+      cache.set(token, { me: null, until: now() + failTtlMs, failed: true, error: message })
+      return { error: message, windows: [], ...(forbidden ? { signIn: "kept" } : {}) }
     }
   }
 

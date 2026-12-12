@@ -15,6 +15,8 @@ function cleanName(value) {
     .replace(/\s*🔥+$/u, "")
     .trim()
 }
+
+const PROTO_NAMES = new Set(["__proto__", "prototype", "constructor"])
 
 export function catalogName(model) {
   const base = cleanName(model?.display_name || model?.name || model?.id)
@@ -49,7 +51,7 @@ export function modelsFromCatalog(catalog, { defaultId } = {}) {
   const chosenDefault = defaultId ?? (firstMain?.id ? String(firstMain.id) : "")
   for (const model of list) {
     const entry = entryFromCatalog(model, { defaultId: chosenDefault })
-    if (entry) out[entry.id] = entry
+    if (entry && !PROTO_NAMES.has(entry.id)) out[entry.id] = entry
   }
   return out
 }
@@ -95,7 +97,12 @@ export function createCatalogReader({ client, ttlMs = CATALOG_TTL_MS, failureTtl
     try {
       const catalog = await fetchCatalog(token)
       const models = modelsFromCatalog(catalog, { defaultId })
-      if (Object.keys(models).length === 0) return cache.get(key)?.models ?? null
+      if (Object.keys(models).length === 0) {
+      // R19-B8：空目录也要写失败 TTL；旧写法不写 failures，负缓存形同不存在（实测 3 读 3 次上游）。
+      failures.set(key, { at: now(), message: "empty catalog" })
+      prune()
+      return cache.get(key)?.models ?? null
+    }
       cache.set(key, { at: now(), models })
       failures.delete(key)
       prune()

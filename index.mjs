@@ -38,7 +38,7 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
           // 没有日志通道就算了
         }
       }
-  const adKeeper = createAdKeeper({ client, fetchImpl, logger: options?.logger })
+  const adKeeper = createAdKeeper({ client, fetchImpl, logger })
   const checkinKeeper = createCheckinKeeper({ client, logger })
   const usageReader = createUsageReader({ client, adKeeper })
   const catalogReader = createCatalogReader({ client })

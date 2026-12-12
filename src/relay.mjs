@@ -31,6 +31,15 @@ function parseErrorBody(text) {
   }
 }
 
+// 重建 body 的通用头清洗：删掉一切描述「旧字节」的头。
+function plainHeaders(headers) {
+  const h = new Headers(headers)
+  h.delete("content-encoding")
+  h.delete("content-length")
+  h.delete("transfer-encoding")
+  return h
+}
+
 function responseFrom(status, text, headers) {
   const h = new Headers(headers)
   // body 已 .text() 解码；保留上游的 content-encoding/length 会让下游按 gzip 解明文。
@@ -57,6 +66,9 @@ function watchStream(res, { idleMs = STREAM_IDLE_MS, now = () => Date.now() } = 
   if (!body || typeof body.getReader !== "function") return res
   const reader = body.getReader()
   const decoder = new TextDecoder()
+  // R19-B6：SSE 行常被 TCP 分块切成 "da" + "ta: ..."，逐块独立匹配会漏判 → 正常流被当空闲杀掉。
+  // 保留上一块尾部 4 字节与本块拼接后再匹配（只需覆盖 "data:" 被切开的边界）。
+  let carry = ""
   let last = now()
   let settled = false
   let idleFired = false
@@ -66,7 +78,7 @@ function watchStream(res, { idleMs = STREAM_IDLE_MS, now = () => Date.now() } = 
       idleFired = true
       settled = true
       clearInterval(timer)
-      try { reader.cancel() } catch {}
+      reader.cancel()?.catch?.(() => {})
     }
   }, Math.max(1, Math.min(idleMs, 1_000)))
   if (typeof timer.unref === "function") timer.unref()
@@ -77,7 +89,7 @@ function watchStream(res, { idleMs = STREAM_IDLE_MS, now = () => Date.now() } = 
         if (idleFired) {
           settled = true
           clearInterval(timer)
-          controller.error(new Error(`free-pi 流式空闲超过 ${Math.round(idleMs / 1000)}s，已中断`))
+          controller.error(new Error(`free-pi 流式空闲超过 ${(idleMs / 1000).toFixed(1)}s，已中断`))
           return
         }
         if (done) {
@@ -87,7 +99,11 @@ function watchStream(res, { idleMs = STREAM_IDLE_MS, now = () => Date.now() } = 
           return
         }
         // 只认真实 data: 行续期；keepalive 注释（": ping"）不续期，避免挂死被心跳掩盖。
-        if (/(^|\n)data:/u.test(decoder.decode(value, { stream: true }))) last = now()
+        {
+          const text = carry + decoder.decode(value, { stream: true })
+          if (/(^|\n)data:/u.test(text)) last = now()
+          carry = text.slice(-4)
+        }
         controller.enqueue(value)
       } catch (error) {
         settled = true
@@ -98,10 +114,12 @@ function watchStream(res, { idleMs = STREAM_IDLE_MS, now = () => Date.now() } = 
     cancel(reason) {
       settled = true
       clearInterval(timer)
-      try { reader.cancel(reason) } catch {}
+      reader.cancel(reason)?.catch?.(() => {})
     },
   })
-  return new Response(stream, { status: res.status, headers: res.headers })
+  // R19-B2：res.body 是 fetch 已解压的字节，原样带出 content-encoding 会让下游再解压一次
+  // （gzip 的 SSE 直接整条流不可解析）；content-length 同样已失效。
+  return new Response(stream, { status: res.status, headers: plainHeaders(res.headers) })
 }
 
 function modelsResponse(models = modelsForProvider()) {
@@ -264,6 +282,28 @@ export function createRelay({
           return responseFrom(200, text200, res.headers)
         }
         if (stream) return watchStream(res, { idleMs: streamIdleMs, now })
+        // R19-B3：非流式 200 + JSON 错误信封，原样交回等于把错误当回答。
+        // R19-B23：非流式请求却拿到 text/event-stream，宿主按 JSON 解析必失败。
+        if (/event-stream/iu.test(ctype)) {
+          const sseText = await res.text().catch(() => "")
+          return errorResponse(
+            502,
+            CODES.upstreamError,
+            `free-pi 对非流式请求回了 SSE 流（无法解析）：${sseText.slice(0, 200)}`,
+          )
+        }
+        if (/json/iu.test(ctype)) {
+          const jsonText = await res.text().catch(() => "")
+          const envelope = errorEnvelopeOf(parseErrorBody(jsonText))
+          if (envelope) {
+            return errorResponse(
+              Number(envelope.status) || 502,
+              CODES.upstreamError,
+              `free-pi 返回错误信封：${envelope.message || jsonText.slice(0, 200)}`,
+            )
+          }
+          return responseFrom(200, jsonText, res.headers)
+        }
         return res
       }
 
@@ -366,6 +406,13 @@ export function createRelay({
         && code === "ads_required"
 
       if (!concurrent && !sessionStuck && !adsRequired) {
+        // R19-B7：「429 恒带 Retry-After」是硬门。上游不给头时按 body 的 retry_after/clears_at 补，
+        // 都没有才落 60s 兜底。
+        if (res.status === 429 && !res.headers?.get("retry-after")) {
+          const h = plainHeaders(res.headers)
+          h.set("retry-after", String(Math.max(1, Math.ceil(retryAfterMs(res.headers, bodyRetryAfter(parsed.data) ?? 60) / 1000))))
+          return responseFrom(res.status, text, h)
+        }
         return responseFrom(res.status, text, res.headers)
       }
 

@@ -18,7 +18,7 @@
 // - 定时器 unref，不阻塞宿主退出。
 
 import { CLIENT_VERSION } from "./provider.mjs"
-import { sessionIdOf, tokenOf } from "./auth.mjs"
+import { sessionIdOf, tokenOf, uidOf } from "./auth.mjs"
 import {
   effectiveClientVersion,
   enterRequest,
@@ -36,6 +36,24 @@ function newTurnId() {
   } catch {
     return `turn-${Date.now()}`
   }
+}
+
+// 200 也可能是错误信封或空 completion（relay 自己就写明 new-api 栈常这么回流式请求）。
+// 判定：无 error 信封，且 choices[0] 存在（签到只要有一次真实推理就算活跃）。
+function isRealAnswer(text) {
+  const body = String(text ?? "").trim()
+  if (!body) return false
+  let data
+  try {
+    data = JSON.parse(body)
+  } catch {
+    // 非 JSON（例如 SSE 片段）：出现 data: 帧且有 choices 也算真实回答
+    return /(?:^|\n)data:\s*\{[^\n]*"choices"/u.test(body)
+  }
+  if (!data || typeof data !== "object") return false
+  if (data.error) return false
+  if (data.success === false) return false
+  return Array.isArray(data.choices) && data.choices.length > 0
 }
 
 function todayUtc(now) {
@@ -64,19 +82,27 @@ export function createCheckinKeeper({
   let timer = null
   let firstTimer = null
   let getAuth = null
-  let signedDate = loadSignedDate(stateDir)
+  // 按账号分桶：同 provider 多个账号各自要有自己的签到日（旧状态是单键，第二个账号永远跳过）。
+  const signedByUid = new Map()
+  let uid = ""
   let lastFailure = ""
   let attempts = 0
   let inFlight = null
+
+  function signedDateOf(id) {
+    const mine = signedByUid.get(id || "")
+    if (mine) return mine
+    // uid 未知时退回磁盘上的全局日期，仅用于避免重复打上游
+    return id ? "" : loadSignedDate(stateDir, "")
+  }
 
   async function tick() {
     if (!getAuth) return { skipped: "no-auth-loader" }
     const day = todayUtc(now())
     if (!day) return { skipped: "no-date" }
-    // 跨实例/跨冷启动去重：磁盘上别的实例签过 today 就直接跳过。
-    const diskDate = loadSignedDate(stateDir)
-    if (diskDate && diskDate >= signedDate) signedDate = diskDate
-    if (signedDate === day) return { skipped: "already-signed" }
+    // 跨实例/跨冷启动去重。uid 已知时先做廉价短路，未知（冷启动首轮）留给下面 getAuth 之后，
+    // 否则会拿别的账号的全局日期把本账号判成「已签到」。
+    if (uid && signedDateOf(uid) === day) return { skipped: "already-signed" }
     if (inFlight) return inFlight
     if (requestInFlight()) return { skipped: "busy" }
 
@@ -88,6 +114,10 @@ export function createCheckinKeeper({
     }
     const token = tokenOf(auth)
     if (!token) return { skipped: "not-signed-in" }
+    uid = uidOf(auth, token) || ""
+    const diskDate = loadSignedDate(stateDir, uid)
+    if (diskDate) signedByUid.set(uid, diskDate)
+    if (signedDateOf(uid) === day) return { skipped: "already-signed" }
 
     attempts += 1
     const bodyText = JSON.stringify({
@@ -113,14 +143,20 @@ export function createCheckinKeeper({
             "x-turn-id": newTurnId(),
           },
         })
-        if (res.status === 200) {
-          signedDate = day
-          saveSignedDate(stateDir, day)
+        // R19-B1：只看 status 会把「200 + 错误信封 / 空 completion」当成功并落盘，
+        // 当天彻底不再重试，streak 与回访奖励静默丢失。必须读 body 再判定。
+        // 同时把 body 读完，释放单并发账号的连接（原写法把连接占到期 30s 超时）。
+        const text = res.status === 200 && typeof res?.text === "function"
+          ? await res.text().catch(() => "")
+          : ""
+        if (res.status === 200 && (typeof res?.text !== "function" || isRealAnswer(text))) {
+          signedByUid.set(uid, day)
+          saveSignedDate(stateDir, uid, day)
           lastFailure = ""
           log(`每日签到完成（${day}，尝试 ${attempts} 次）`)
           return { ok: true, day }
         }
-        lastFailure = `HTTP ${res.status}`
+        lastFailure = res.status === 200 ? "上游回 200 但正文不是有效回答" : `HTTP ${res.status}`
         log(`每日签到未完成（${lastFailure}），稍后重试`, "warn")
         return { ok: false, status: res.status }
       } catch (error) {
@@ -146,7 +182,7 @@ export function createCheckinKeeper({
     // 每次 kick 都补一次短延迟试跑：models 钩子常先于 loader 调用，
     // 若首次 tick 时还没有 getAuth 会 skip；loader 的 kick 必须能重新安排，
     // 否则要等一整个 intervalMs 才签到。
-    if (signedDate !== todayUtc(now()) && !firstTimer) {
+    if (signedDateOf(uid) !== todayUtc(now()) && !firstTimer) {
       firstTimer = setTimeout(() => {
         firstTimer = null
         tick().catch(() => {})
@@ -158,6 +194,6 @@ export function createCheckinKeeper({
   return {
     kick,
     tick,
-    status: () => ({ signedDate, lastFailure, attempts }),
+    status: () => ({ signedDate: signedDateOf(uid), uid, accounts: Object.fromEntries(signedByUid), lastFailure, attempts }),
   }
 }

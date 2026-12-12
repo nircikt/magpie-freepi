@@ -6,7 +6,7 @@
 ## 命令
 
 ```bash
-npm test          # 84 个单元测试
+npm test          # 91 个单元测试
 npm run check     # 入口唯一函数 / 模型能力布尔值 / 无本机路径
 npm run probe     # 真机探测（花少量额度）
 # FREEPI_TOKEN=... node scripts/probe-live.mjs

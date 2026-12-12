@@ -1,3 +1,9 @@
+# Changelog
+
+## 0.2.7 - 2026-12-12
+
+- R19 全面自检修复批次。
+
 ## 0.2.6 — 2026-12-12
 
 - 修复 4 处 U+FFFD 乱码（src/checkin.mjs、tests/checkin.test.mjs、CHANGELOG.md 两行）；UTF-8 文本完整性恢复，测试 91/91、check 通过。

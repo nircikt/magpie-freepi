@@ -58,21 +58,39 @@ export function defaultStateDir() {
   return path.join(os.homedir(), ".config", "magpie")
 }
 
-export function loadSignedDate(dir) {
+// R19-B5：签到日期必须按账号隔离。旧文件只有一个全局 signedDate，同 provider 的
+// 第二个账号当天永远被判「已签到」。新格式 { accounts: { <uid>: date }, signedDate, at }：
+// - 有 accounts[uid] 就用它；
+// - 没有该账号记录时，回退旧版全局 signedDate（保守：宁可不重复签，也不重复打上游）。
+function checkinFile(dir) {
+  return path.join(dir || defaultStateDir(), "freepi-checkin.json")
+}
+
+function readCheckinState(dir) {
   try {
-    const file = path.join(dir || defaultStateDir(), "freepi-checkin.json")
-    const data = JSON.parse(fs.readFileSync(file, "utf8"))
-    return String(data?.signedDate || "")
+    const data = JSON.parse(fs.readFileSync(checkinFile(dir), "utf8"))
+    const accounts = data && typeof data.accounts === "object" && data.accounts ? data.accounts : {}
+    return { accounts, legacy: String(data?.signedDate || "") }
   } catch {
-    return ""
+    return { accounts: {}, legacy: "" }
   }
 }
 
-export function saveSignedDate(dir, date) {
+export function loadSignedDate(dir, uid = "") {
+  const { accounts, legacy } = readCheckinState(dir)
+  const mine = uid ? String(accounts[uid] || "") : ""
+  return mine || legacy
+}
+
+export function saveSignedDate(dir, uid, date) {
   try {
-    const file = path.join(dir || defaultStateDir(), "freepi-checkin.json")
+    const { accounts } = readCheckinState(dir)
+    const next = { ...accounts }
+    if (uid) next[uid] = date
+    const file = checkinFile(dir)
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.writeFileSync(file, JSON.stringify({ signedDate: date, at: new Date().toISOString() }))
+    // 兼容旧格式：signedDate 保留为「最近一次签到日」，供老版本/人工排查阅读。
+    fs.writeFileSync(file, JSON.stringify({ signedDate: date, at: new Date().toISOString(), accounts: next }))
   } catch {
     // 落盘失败不阻断签到（内存态仍去重）
   }

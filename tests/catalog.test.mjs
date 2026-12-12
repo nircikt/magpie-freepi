@@ -12,12 +12,12 @@ import {
 } from "../src/provider.mjs"
 import { catalogName, createCatalogReader, entryFromCatalog, modelsFromCatalog } from "../src/catalog.mjs"
 
-const FREE_IDS = ["deepseek-v4.1-flash", "glm-5.3-flash", "particle", "savant-1.4"]
+const FREE_IDS = ["deepseek-v4.1-flash", "glm-5.3-flash", "particle", "gpt-6.3-astra"]
 
-test("静态兜底表与 /client-version 的可用模型一致（32 条）", () => {
+test("静态兜底表与 /client-version 的可用模型一致（33 条）", () => {
   const config = modelsForConfig()
   const provider = modelsForProvider()
-  assert.equal(MODEL_DEFS.length, 32)
+  assert.equal(MODEL_DEFS.length, 33)
   assert.equal(Object.keys(config).length, MODEL_DEFS.length)
   assert.deepEqual(Object.keys(provider).sort(), Object.keys(config).sort())
   assert.equal(new Set(MODEL_DEFS.map((d) => d.id)).size, MODEL_DEFS.length, "id 不能重复")
@@ -59,7 +59,7 @@ test("多模态只给实测/站点确认的 4 个模型", () => {
   assert.deepEqual(providerModels["glm-5.3-flash"].modalities.input, ["text", "image", "video"])
   assert.deepEqual(providerModels["kimi-k3.1-pro"].modalities.input, ["text", "image", "video"])
   assert.deepEqual(providerModels["mimo-v2.6-flash"].modalities.input, ["text", "image", "audio", "video"])
-  for (const id of ["savant-1.4", "particle", "deepseek-v4-pro", "solar-pro-4", "uncensored-1.2"]) {
+  for (const id of ["savant-1.4", "particle", "gpt-6.3-astra", "deepseek-v4-pro", "solar-pro-4", "uncensored-1.2"]) {
     assert.deepEqual(providerModels[id].modalities.input, ["text"], id)
     assert.equal(providerModels[id].capabilities.input.image, false, id)
   }
@@ -79,7 +79,8 @@ test("默认模型与倍率抽查", () => {
   assert.match(providerModels["abliterated-large-v2"].name, /Defense/u)
   assert.equal(providerModels["abliterated-large-v2"].rate, "x73")
   assert.equal(providerModels["deepseek-v4.1-flash-1017-ultrafast"].rate, "x0.5")
-  assert.equal(providerModels["savant-1.4"].free, true)
+  assert.equal(providerModels["savant-1.4"].free, false)
+  assert.equal(providerModels["gpt-6.3-astra"].free, true)
   assert.equal(providerModels["glm-5.4"].rate, "x9.2")
   assert.equal(providerModels["qwen4-35b-a3b"].rate, "x0.3")
 })
