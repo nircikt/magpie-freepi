@@ -4,6 +4,7 @@ import assert from "node:assert/strict"
 import {
   CLI_CONTEXT_WINDOW,
   CLI_MAX_OUTPUT,
+  contextWindowFor,
   MODEL_DEFS,
   MODEL_INPUTS,
   modelsForConfig,
@@ -41,7 +42,7 @@ test("上下文/输出/reasoning/工具按 CLI；输入模态按 MODEL_INPUTS", 
     const inputs = MODEL_INPUTS[id] ?? ["text"]
     const attachment = inputs.some((inputModality) => inputModality !== "text")
     assert.equal(model.id, id)
-    assert.deepEqual(model.limit, { context: CLI_CONTEXT_WINDOW, output: CLI_MAX_OUTPUT }, id)
+    assert.deepEqual(model.limit, { context: contextWindowFor(id), output: CLI_MAX_OUTPUT }, id)
     assert.deepEqual(model.modalities.input, inputs, id)
     assert.equal(model.capabilities.input.image, inputs.includes("image"), id)
     assert.equal(model.capabilities.attachment, attachment, id)

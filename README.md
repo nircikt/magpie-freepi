@@ -5,7 +5,7 @@ Hardened nircikt build of the FreePi provider plugin for magpie. Provider: `free
 Authoritative install (pinned to this release):
 
 ```powershell
-magpie plugin add github:nircikt/magpie-freepi#v0.2.10
+magpie plugin add github:nircikt/magpie-freepi#v0.2.11
 magpie provider on freepi
 ```
 
@@ -13,7 +13,7 @@ Back up `plugin-auth.json`, `providers.json` and `plugins.json` before switching
 
 Sign in with GitHub device code or paste an existing free-pi Bearer token. Tokens stay in magpie's `plugin-auth.json`; the upstream token is a 90-day JWT with no refresh endpoint. Signing in means accepting [free-pi's terms](https://freepi.ai/terms) and [privacy policy](https://freepi.ai/privacy).
 
-Each account allows one concurrent request. The plugin keeps the free tier alive with per-turn ads, claims the daily streak with a minimal free-model request, reads the live model catalog from `/client-version`, and streams responses through without buffering. Multiple accounts and routing stay in magpie.
+Each account allows one concurrent request. The plugin keeps the free tier alive with per-turn ads, claims the daily streak with a minimal free-model request, reads the live model catalog from `/client-version`, and streams responses through without buffering. Agent-facing request spellings are normalised to free-pi's CLI contract (`developer` → `system`, `max_completion_tokens` → `max_tokens`, reasoning/tool-turn fields) and model windows match the CLI's per-model context sizes, so long context and local file tools behave as the harness expects. Multiple accounts and routing stay in magpie.
 
 MCP tools: none.
 

@@ -146,6 +146,44 @@ async function readRequestBody(input, init) {
   return ""
 }
 
+// free-pi-cli 的 provider 声明 `compat.supportsDeveloperRole: false`：开发角色要按
+// 系统角色发送；OpenAI SDK 常见的 max_completion_tokens 上游也不认，要改成 max_tokens。
+// 不归一化时，系统提示和推理预算会被上游忽略，agent 就表现为“读不懂上下文、乱回复”。
+export function normalizeChatBody(body) {
+  if (!body || typeof body !== "object" || !Array.isArray(body.messages)) return body
+  let changed = false
+  const messages = body.messages.map((msg) => {
+    if (!msg || typeof msg !== "object") return msg
+    let next = msg
+    if (String(msg.role ?? "").toLowerCase() === "developer") {
+      next = { ...next, role: "system" }
+      changed = true
+    }
+    if (next.role === "assistant" && next.tool_calls !== undefined) {
+      const content = typeof next.content === "string" ? next.content : ""
+      if (!content.trim()) {
+        next = { ...next, content: " " }
+        changed = true
+      }
+    }
+    if (typeof next.reasoning_content === "string" && next.reasoning_content) {
+      const { reasoning_content, ...rest } = next
+      next = typeof rest.reasoning === "string" && rest.reasoning
+        ? rest
+        : { ...rest, reasoning: reasoning_content }
+      changed = true
+    }
+    return next
+  })
+  const out = changed ? { ...body, messages } : { ...body }
+  if (out.max_completion_tokens !== undefined) {
+    if (out.max_tokens === undefined) out.max_tokens = out.max_completion_tokens
+    delete out.max_completion_tokens
+    changed = true
+  }
+  return changed ? out : body
+}
+
 // 只在账号 tier 拒绝图片输入时摘掉「图片」片段，只留文本 —— 降级路径。
 // 返回新 body（不改入参）与被摘掉的片段数；没有可摘的就 changed=false。
 // 只认图片类型：audio/video 与本降级无关，一并摘掉会悄悄改变用户请求（审计 R17-4）。
@@ -516,6 +554,7 @@ export function createRelay({
     const model = stripModelPrefix(requested)
     if (!model) return errorResponse(400, CODES.invalidRequest, "请求里没有 model")
     if (rawModel !== model) body.model = model
+    body = normalizeChatBody(body)
     const bodyText = rawModel === model ? text : JSON.stringify(body)
 
     const stream = body.stream === true

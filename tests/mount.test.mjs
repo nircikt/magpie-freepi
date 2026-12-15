@@ -150,7 +150,7 @@ test("provider.models 无登录时返回静态兜底目录", async () => {
   const models = await plugin.provider.models(undefined, {})
   assert.equal(Object.keys(models).length, MODEL_DEFS.length)
   assert.equal(models["deepseek-v4.1-flash"].free, true)
-  assert.deepEqual(models["deepseek-v4.1-flash"].limit, { context: 200000, output: 32768 })
+  assert.deepEqual(models["deepseek-v4.1-flash"].limit, { context: 420000, output: 32768 })
 })
 
 test("provider.models 有登录时使用 /client-version 的动态目录", async () => {

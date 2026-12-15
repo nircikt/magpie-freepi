@@ -15,9 +15,38 @@ export const REQUEST_TIMEOUT_MS = 30_000
 export const ICON =
   "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MTIgNTEyIj48cmVjdCB3aWR0aD0iNTEyIiBoZWlnaHQ9IjUxMiIgcng9IjExMiIgZmlsbD0iI2ZmZmZmZiIvPjxwYXRoIGQ9Ik0yMTYgMjQ1TDIwNCAzNzkiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0Y1QTAzQyIgc3Ryb2tlLXdpZHRoPSIxMDAiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik0zMzIgMjQ1VjMzNVEzMzIgMzgzIDM3MiAzODMiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0Y1QTAzQyIgc3Ryb2tlLXdpZHRoPSIxMDAiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik0xNDYgMTgxSDM5OCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjRjVBMDNDIiBzdHJva2Utd2lkdGg9IjE0OCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTTE4NCAyMTdMMTcyIDM1MSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjM0I4MkY2IiBzdHJva2Utd2lkdGg9IjEwMCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTTMwMCAyMTdWMzA3UTMwMCAzNTUgMzQwIDM1NSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjM0I4MkY2IiBzdHJva2Utd2lkdGg9IjEwMCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTTExNCAxNTNIMzY2IiBmaWxsPSJub25lIiBzdHJva2U9IiMzQjgyRjYiIHN0cm9rZS13aWR0aD0iMTQ4IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48cGF0aCBkPSJNMTgyIDEyMUwyMjAgMTUzTDE4MiAxODUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLXdpZHRoPSIyNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHJlY3QgeD0iMjYwIiB5PSIxMTUiIHdpZHRoPSI0MCIgaGVpZ2h0PSI3NiIgcng9IjIwIiBmaWxsPSIjMDcxNTJCIi8+PC9zdmc+Cg=="
 
-export const CLI_CONTEXT_WINDOW = 200_000
+export const CLI_CONTEXT_WINDOW = 262_144
 export const CLI_MAX_OUTPUT = 32_768
 export const CONSENT_VERSION = "4"
+
+// free-pi-cli 0.6.28 的分模型窗口：max(基线, 官方 id 对应窗口)。
+// 原插件把所有模型写死成 200K，主程序会提前截断上下文，长会话变成“读不懂”。
+const CLI_CONTEXT_WINDOWS = Object.freeze({
+  particle: 420_000,
+  "deepseek-v4-flash": 420_000,
+  "deepseek-v4-pro": 420_000,
+  "glm-5.3-flash": 420_000,
+  "hy4-flash": 420_000,
+  "ling-3.1-flash": 420_000,
+  "solar-mini-4": 420_000,
+  fusion: 420_000,
+  "ling-3.0-tiny": 262_144,
+  "ling-3.0-flash": 262_144,
+  "qwen3.5-35b-darkbloom": 262_144,
+  "gpt-oss-20b": 131_072,
+  "qwen3.7-flash": 185_000,
+  "gpt-6.2-astra": 195_000,
+  "deepseek-v4.1-flash-1017-ultrafast": 200_000,
+  "deepseek-v4.1-flash-600tps": 200_000,
+  "abliterated-large-v2": 200_000,
+})
+
+export function contextWindowFor(modelId) {
+  const id = String(modelId ?? "").trim().split("/").at(-1)
+  const official = CLI_CONTEXT_WINDOWS[id]
+    ?? (/^deepseek-v4\.1-flash/u.test(id) || /^deepseek-v4-flash/u.test(id) ? 420_000 : undefined)
+  return Math.max(CLI_CONTEXT_WINDOW, Number(official) || 0)
+}
 
 export const MODEL_INPUTS = Object.freeze({
   "deepseek-v4.1-flash": ["text", "image"],
@@ -82,7 +111,7 @@ export function modelEntry(def) {
     free: def.free === true,
     ...(def.rate ? { rate: def.rate } : {}),
     ...(def.default ? { default: true } : {}),
-    limit: { context: CLI_CONTEXT_WINDOW, output: CLI_MAX_OUTPUT },
+    limit: { context: contextWindowFor(def.id), output: CLI_MAX_OUTPUT },
     tool_call: true,
     toolcall: true,
     attachment,

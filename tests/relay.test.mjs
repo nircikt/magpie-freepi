@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import { createRelay } from "../src/relay.mjs"
+import { createRelay, normalizeChatBody } from "../src/relay.mjs"
 import { MODEL_DEFS } from "../src/provider.mjs"
 import { json, sse } from "./helpers.mjs"
 
@@ -61,6 +61,39 @@ function relayFor(client, ads = adsStub()) {
 }
 
 const chatInit = (body) => ({ method: "POST", body: JSON.stringify(body) })
+
+test("OpenAI SDK 写法归一：developer/max_completion_tokens/reasoning/空工具轮", () => {
+  const body = normalizeChatBody({
+    model: "particle",
+    max_completion_tokens: 123,
+    messages: [
+      { role: "developer", content: "system instructions" },
+      { role: "assistant", content: null, tool_calls: [{ id: "call-1" }] },
+      { role: "assistant", content: "ok", reasoning_content: "trace", tool_calls: [{ id: "call-2" }] },
+    ],
+  })
+  assert.equal(body.max_tokens, 123)
+  assert.equal("max_completion_tokens" in body, false)
+  assert.equal(body.messages[0].role, "system")
+  assert.equal(body.messages[1].content, " ")
+  assert.equal(body.messages[2].reasoning, "trace")
+  assert.equal("reasoning_content" in body.messages[2], false)
+  assert.equal(body.messages[2].content, "ok")
+})
+
+test("relay 把归一后的请求体发给上游", async () => {
+  const client = clientFrom([json({ choices: [] })])
+  const { fetch: relay } = relayFor(client)
+  await relay(CHAT_URL, chatInit({
+    model: "freepi/particle",
+    max_completion_tokens: 64,
+    messages: [{ role: "developer", content: "be precise" }],
+  }))
+  const sent = JSON.parse(client.chatCalls[0].bodyText)
+  assert.equal(sent.model, "particle")
+  assert.equal(sent.max_tokens, 64)
+  assert.equal(sent.messages[0].role, "system")
+})
 
 test("/models 由插件自己回答，不打上游", async () => {
   const client = clientFrom([json({ nope: true }, 500)])
