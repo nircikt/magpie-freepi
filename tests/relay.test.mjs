@@ -380,8 +380,8 @@ test("流式空闲看门狗：首块后挂死超阈值则中断流（不等满�
     start(controller) {
       controller.enqueue(new TextEncoder().encode('data: {"choices":[]}\n\n'))
     },
-    pull() {
-      return new Promise(() => {})
+    async pull() {
+      await new Promise((resolve) => setTimeout(resolve, 1_000))
     },
   })
   const upstream = new Response(hang, { status: 200, headers: { "content-type": "text/event-stream" } })
@@ -395,7 +395,11 @@ test("流式空闲看门狗：首块后挂死超阈值则中断流（不等满�
   })
   const response = await relay(CHAT_URL, chatInit({ model: "particle", messages: [], stream: true }))
   assert.equal(response.status, 200)
-  await assert.rejects(() => response.text(), /空闲/u)
+  const error = await Promise.race([
+    response.text().then(() => null, (reason) => reason),
+    new Promise((resolve) => setTimeout(() => resolve(new Error("watchdog timeout")), 500)),
+  ])
+  assert.match(String(error?.message ?? error), /空闲/u)
 })
 
 test("客户端版本向上协商到上游 min（不低于 min，避免全量 426）", async () => {
@@ -425,8 +429,8 @@ test("看门狗只认真实 data: 续期：keepalive 注释不续期，挂死仍
     start(controller) {
       controller.enqueue(new TextEncoder().encode(": keepalive\n\n"))
     },
-    pull() {
-      return new Promise(() => {})
+    async pull() {
+      await new Promise((resolve) => setTimeout(resolve, 1_000))
     },
   })
   const upstream = new Response(keepaliveThenHang, { status: 200, headers: { "content-type": "text/event-stream" } })
@@ -439,5 +443,9 @@ test("看门狗只认真实 data: 续期：keepalive 注释不续期，挂死仍
     streamIdleMs: 30,
   })
   const response = await relay(CHAT_URL, chatInit({ model: "particle", messages: [], stream: true }))
-  await assert.rejects(() => response.text(), /空闲/u)
+  const error = await Promise.race([
+    response.text().then(() => null, (reason) => reason),
+    new Promise((resolve) => setTimeout(() => resolve(new Error("watchdog timeout")), 500)),
+  ])
+  assert.match(String(error?.message ?? error), /空闲/u)
 })

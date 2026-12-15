@@ -5,7 +5,7 @@ Hardened nircikt build of the FreePi provider plugin for magpie. Provider: `free
 Authoritative install (pinned to this release):
 
 ```powershell
-magpie plugin add github:nircikt/magpie-freepi#v0.2.9
+magpie plugin add github:nircikt/magpie-freepi#v0.2.10
 magpie provider on freepi
 ```
 
