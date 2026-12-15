@@ -134,7 +134,11 @@ export async function startDeviceFlow({ client }) {
           await submitConsent({ client, sessionId, consentVersion: CONSENT_VERSION, sleepImpl, signal })
           continue
         }
+        // 上游在用户完成 GitHub 授权前回 200 {"status":"pending"}（没有 token、没有 code）。
+        // 旧实现把「200 但没有 token」一律当成终局错误立刻抛出，授权稍慢一点就永远登不上。
+        // 只要设备码还没过期就继续轮询。
         if (r.status === 200) {
+          if (String(r.data?.status ?? "").toLowerCase() === "pending" || !code) continue
           throw new ApiError(`设备码登录返回成功但没有 token（响应码：${code || "空"}）${detailOf(r)}，请重新发起登录`, {
             status: 502,
             code: CODES.upstreamError,

@@ -132,6 +132,25 @@ test("设备码：pending 两次后拿到 token", async () => {
   assert.deepEqual(waits, [5_000, 5_000, 5_000])
 })
 
+test("设备码：上游回 200 status=pending 时继续轮询，不提前报错", async () => {
+  let polls = 0
+  const client = {
+    async deviceStart() {
+      return { status: 200, data: { session_id: "s", user_code: "C", interval: 5, expires_in: 900 } }
+    },
+    async deviceToken() {
+      polls += 1
+      return polls < 3
+        ? { status: 200, data: { status: "pending" } }
+        : { status: 200, data: { token: "tok-2" } }
+    },
+  }
+  const flow = await startDeviceFlow({ client })
+  const token = await flow.waitForToken({ sleepImpl: async () => {} })
+  assert.equal(token, "tok-2")
+  assert.equal(polls, 3)
+})
+
 test("设备码：access_denied 立刻失败，不再空转到过期", async () => {
   const client = {
     async deviceStart() {

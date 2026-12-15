@@ -1,6 +1,6 @@
 {
   "name": "@nircikt/magpie-freepi",
-  "version": "0.2.11",
+  "version": "0.2.12",
   "description": "Hardened nircikt build of the FreePi provider plugin for magpie: ad keep-alive, daily check-in, quota routing and streaming pass-through. No MCP tools.",
   "type": "module",
   "main": "./index.mjs",
