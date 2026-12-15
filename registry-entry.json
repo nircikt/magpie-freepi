@@ -5,7 +5,7 @@
     "freepi"
   ],
   "summary": {
-    "en": "FreePi (nircikt maintained) connects magpie to the free model pool from free-pi at freepi.ai. The plugin keeps the account alive with ads, checks in daily for streak bonuses, streams responses and needs no Python proxy.",
-    "zh": "FreePi（nircikt 维护版）：把 free-pi（freepi.ai）的免费模型池接进 magpie，自动看广告保活、每日自动签到保 streak，不再需要 Python 反代。"
+    "en": "Hardened FreePi provider plugin maintained by nircikt: ad keep-alive, daily check-in, quota routing and streaming pass-through. No Python proxy and no MCP tools.",
+    "zh": "nircikt 维护的 FreePi 供应商插件：自动看广告保活、每日签到、额度路由与流式透传；不需要 Python 反代，也不带 MCP 工具。"
   }
 }

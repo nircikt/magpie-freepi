@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.9 — 2026-12-16
+
+- 精简 README，按 magpie-workbuddy 的风格只保留安装、登录、能力边界、验证与文档入口；协议细节仍留在 `docs/protocol.md`。
+- 同步 npm 描述与 registry 摘要；运行时逻辑不变。
+
 ## 0.2.8 - 2026-12-12
 
 - 换用 freepi.ai 官网图标（蓝橙 π + 终端提示符），替换原先自绘的紫色 π；package.json magpie.icon 与 src/provider.mjs ICON 同步。
