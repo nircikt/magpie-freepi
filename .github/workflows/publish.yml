@@ -12,6 +12,11 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    env:
+      NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+    permissions:
+      contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -43,16 +48,15 @@ jobs:
       - name: Test
         run: npm test --silent
       - name: Publish to npm
+        if: env.NPM_TOKEN != ''
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ -n "${NPM_TOKEN}" ]; then
-            printf '//registry.npmjs.org/:_authToken=%s\n' "${NPM_TOKEN}" > "${HOME}/.npmrc"
-            echo "Publish with the NPM_TOKEN secret."
-          else
-            echo "Publish with trusted publishing (OIDC)."
-          fi
+          printf '//registry.npmjs.org/:_authToken=%s\n' "${NPM_TOKEN}" > "${HOME}/.npmrc"
           npm publish --provenance --access public
+      - name: Skip npm publish (no NPM_TOKEN)
+        if: env.NPM_TOKEN == ''
+        run: echo "NPM_TOKEN not set; skipping npm publish (GitHub Release still created)."
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
