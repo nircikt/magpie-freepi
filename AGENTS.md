@@ -6,7 +6,7 @@
 ## 命令
 
 ```bash
-npm test          # 102 个单元测试
+npm test          # 109 个单元测试
 npm run check     # 入口唯一函数 / 模型能力布尔值 / 无本机路径
 npm run probe     # 真机探测（花少量额度）
 # FREEPI_TOKEN=... node scripts/probe-live.mjs
@@ -49,6 +49,16 @@ npm run probe     # 真机探测（花少量额度）
 11. **共享态跨冷启动**：广告账号态、额度缓存/负缓存、目录缓存/负缓存均经 `state.mjs` 的 `sharedMap` 放 globalThis；宿主每次请求重建插件实例时不丢 launch banner 去重与 5 轮 inline 节奏。
 12. **归一化必发**：`relay.mjs` 始终发送 `JSON.stringify(normalizeChatBody(body))`，无 `freepi/` 前缀的常规调用也不能回退到原始 text。
 
+## 0.2.14 新增约束（浏览器登录，不要改坏）
+
+13. **浏览器登录只认 FreePi API token**：`src/browser-login.mjs` 解析本地 Chromium
+    系 profile 的 Local Storage，只提取 FreePi 的 `auth_token`，再用 `/me` 验活。
+    free-pi 网页端走 Clerk 会话（`__clerk_protect_st:clerk.freepi.ai`），该凭据
+    API 不认，必须明确提示并回退设备码登录，不能当成登录成功。
+14. **登录方式不改并发语义**：浏览器登录与设备码登录共用同一条 token 落地路径
+    （`completeLogin` + 广告/额度初始化），不要另造一套绕过 `maxConcurrency: 1`
+    或广告/签到保活的通道。
+
 ## 文件
 
 | 文件 | 管什么 |
@@ -56,6 +66,7 @@ npm run probe     # 真机探测（花少量额度）
 | `index.mjs` | 钩子装配，不放协议细节 |
 | `src/provider.mjs` | 地址、模型事实、图标 |
 | `src/auth.mjs` | JWT、身份、设备码登录 |
+| `src/browser-login.mjs` | 读取 Chrome/Edge/Brave/Chromium 的 Local Storage 登录态 |
 | `src/client.mjs` | 所有 HTTP 请求的唯一出口与公共请求头 |
 | `src/ads.mjs` | 广告保活调度器（按 token 记账） |
 | `src/catalog.mjs` | `/client-version` 目录拉取、缓存、映射 |

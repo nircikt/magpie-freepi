@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.14 — 2026-12-29
+
+- 新增浏览器登录方式：直接读取本地 Chrome / Edge / Brave / Chromium 的 Local Storage，提取 FreePi `auth_token` 并用 `/me` 验活后完成登录，与设备码 / 粘贴 token 并列。
+- 浏览器只有 Clerk 网页会话（`__clerk_protect_st:clerk.freepi.ai`）时，明确回退到 GitHub 设备码流程并预填 user code，不会把网页会话当成有效 API 凭据。
+- 同步 `README.md` / `AGENTS.md` / `docs/protocol.md`；新增 7 项测试，测试数 102 → 109，全部通过。
+
 ## 0.2.13 — 2026-12-29
 
 - 修复额度卡片崩溃：`/me` 返回 403/5xx 等非 401 错误时，失败缓存分支引用未定义的 `failTtlMs` 抛 `ReferenceError`，导致 `usage()` 钩子异常、负缓存从不生效。现补 `failTtlMs = 5_000` 默认参数并覆盖失败路径测试。

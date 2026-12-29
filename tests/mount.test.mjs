@@ -1,10 +1,14 @@
 import test, { beforeEach } from "node:test"
 import assert from "node:assert/strict"
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import * as pluginModule from "../index.mjs"
 import { MODEL_DEFS } from "../src/provider.mjs"
 import { resetShared } from "../src/state.mjs"
 import { json, makeToken, sse } from "./helpers.mjs"
+import { logRecord, profileWithStorage } from "./browser-fixture.mjs"
 
 beforeEach(() => resetShared())
 
@@ -57,14 +61,16 @@ test("config 钩子提供 provider 与完整静态模型表；用户已配置时
   assert.deepEqual(Object.keys(custom.provider.freepi.models), ["x"])
 })
 
-test("auth 钩子：两条登录方式、单账号并发 1、没有签到入口", async () => {
+test("auth 钩子：三条登录方式、单账号并发 1、没有签到入口", async () => {
   const plugin = await pluginModule.FreePiPlugin({}, { fetch: fetchMock().fetchImpl })
   assert.equal(plugin.auth.provider, "freepi")
   assert.equal(plugin.auth.maxConcurrency, 1)
-  assert.equal(plugin.auth.methods.length, 2)
+  assert.equal(plugin.auth.methods.length, 3)
   assert.match(plugin.auth.methods[0].label, /设备码/u)
   assert.equal(plugin.auth.methods[0].prompts, undefined)
-  assert.equal(plugin.auth.methods[1].prompts[0].key, "token")
+  assert.match(plugin.auth.methods[1].label, /浏览器登录态/u)
+  assert.equal(plugin.auth.methods[1].prompts, undefined)
+  assert.equal(plugin.auth.methods[2].prompts[0].key, "token")
   assert.equal(plugin.auth.checkin, undefined)
 })
 
@@ -146,6 +152,55 @@ test("粘贴 token 登录：callback 验证后返回 success", async () => {
   assert.equal(result.type, "success")
   assert.equal(result.accountId, "999AAAXXX")
   assert.equal(result.access, TOKEN)
+})
+
+test("浏览器登录态：读到 API token 时直接验证登录", async () => {
+  const browserToken = `${makeToken({ sub: "uuid-browser", exp: 9_999_999_999 })}-long-signature-padding`
+  const key = Buffer.from("_https://freepi.ai\0auth_token", "latin1")
+  const fixture = profileWithStorage(logRecord([[1, key, Buffer.from(browserToken)]]), join("Google", "Chrome", "User Data"))
+  const previous = process.env.LOCALAPPDATA
+  process.env.LOCALAPPDATA = fixture.base
+  try {
+    const plugin = await pluginModule.FreePiPlugin({}, { fetch: fetchMock().fetchImpl })
+    const method = plugin.auth.methods.find((candidate) => candidate.label.includes("浏览器登录态"))
+    const flow = await method.authorize()
+    assert.equal(flow.opened, true)
+    assert.equal(flow.url, "")
+    const result = await flow.callback()
+    assert.equal(result.type, "success")
+    assert.equal(result.access, browserToken)
+  } finally {
+    if (previous === undefined) delete process.env.LOCALAPPDATA
+    else process.env.LOCALAPPDATA = previous
+    rmSync(fixture.base, { recursive: true, force: true })
+  }
+})
+
+test("浏览器登录态：没有可用的 API token 时回退 GitHub 设备码", async () => {
+  const empty = mkdtempSync(join(tmpdir(), "freepi-browser-empty-"))
+  const previous = process.env.LOCALAPPDATA
+  process.env.LOCALAPPDATA = empty
+  const mock = fetchMock({
+    "https://api.freepi.ai/auth/github/device": () => json({
+      session_id: "sess-browser",
+      user_code: "EFGH-5678",
+      verification_uri: "https://github.com/login/device",
+      verification_uri_complete: "https://github.com/login/device?user_code=EFGH-5678",
+      expires_in: 900,
+      interval: 5,
+    }),
+  })
+  try {
+    const plugin = await pluginModule.FreePiPlugin({}, { fetch: mock.fetchImpl })
+    const method = plugin.auth.methods.find((candidate) => candidate.label.includes("浏览器登录态"))
+    const flow = await method.authorize()
+    assert.equal(flow.url, "https://github.com/login/device?user_code=EFGH-5678")
+    assert.match(flow.instructions, /EFGH-5678/u)
+  } finally {
+    if (previous === undefined) delete process.env.LOCALAPPDATA
+    else process.env.LOCALAPPDATA = previous
+    rmSync(empty, { recursive: true, force: true })
+  }
 })
 
 test("provider.models 无登录时返回静态兜底目录", async () => {

@@ -10,6 +10,14 @@
 - 上游没有 `/v1/models`（实测 404），模型表必须静态写死，或从
   `GET /client-version` 动态拉。
 
+## 登录方式
+
+- **GitHub 设备码**：`POST /auth/github/device` 建会话 → `POST /auth/consent` →
+  轮询 `POST /auth/token`，拿到 90 天 JWT（无 refresh）。
+- **浏览器登录态**：本地 Chrome / Edge / Brave / Chromium profile 的 Local Storage 里
+  存的 FreePi `auth_token` 可直接用 `/me` 验活。free-pi 网页端存的是 Clerk 会话
+  （`__clerk_protect_st:clerk.freepi.ai`），上游 API 不认，遇到时必须回退设备码流程。
+
 ## 端点与请求头
 
 ```

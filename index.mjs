@@ -11,6 +11,7 @@ import {
   modelsForConfig,
   modelsForProvider,
 } from "./src/provider.mjs"
+import { findBrowserToken } from "./src/browser-login.mjs"
 import { completeLogin, startDeviceFlow, tokenOf } from "./src/auth.mjs"
 import { createClient } from "./src/client.mjs"
 import { createAdKeeper } from "./src/ads.mjs"
@@ -86,6 +87,38 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
                 ? `已打开 GitHub 授权页：输入代码 ${flow.userCode} 并确认。授权后会自动完成登录，不需要回来粘贴任何东西。`
                 : "请在打开的 GitHub 页面完成授权；完成后会自动登录。",
               callback: loginCallback((signal) => flow.waitForToken({ signal })),
+            }
+          },
+        },
+
+        {
+          type: "oauth",
+          label: "读取浏览器登录态（Chrome / Edge / Brave）",
+          async authorize(_inputs, { signal } = {}) {
+            try {
+              const { token, source } = await findBrowserToken({ client, signal })
+              return {
+                url: "",
+                opened: true,
+                method: "auto",
+                instructions: `已从浏览器（${source.origin}）读取 FreePi 登录态，正在验证…`,
+                callback: loginCallback(async () => token),
+              }
+            } catch (error) {
+              if (signal?.aborted || error?.name === "AbortError") throw error
+              // 网页端用 Clerk 会话，API 只认 GitHub 设备码签发的 JWT；
+              // 浏览器已登录 GitHub 时，打开设备码授权页即可一键完成，无需再粘贴 token。
+              const flow = await startDeviceFlow({ client })
+              client.consent(flow.sessionId, CONSENT_VERSION).catch(() => {})
+              return {
+                url: flow.verificationUriComplete || flow.verificationUri,
+                opened: false,
+                method: "auto",
+                instructions: flow.userCode
+                  ? `浏览器本地会话不能直接用于 FreePi API，已打开 GitHub 授权页：输入代码 ${flow.userCode} 并确认，完成后自动登录。`
+                  : "浏览器本地会话不能直接用于 FreePi API，请在打开的 GitHub 页面完成授权。",
+                callback: loginCallback((sig) => flow.waitForToken({ signal: sig })),
+              }
             }
           },
         },
