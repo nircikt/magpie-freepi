@@ -19,6 +19,7 @@
 
 import { CLIENT_VERSION } from "./provider.mjs"
 import { sessionIdOf, tokenOf, uidOf } from "./auth.mjs"
+import { newTurnId } from "./ids.mjs"
 import {
   effectiveClientVersion,
   enterRequest,
@@ -26,17 +27,10 @@ import {
   loadSignedDate,
   requestInFlight,
   saveSignedDate,
+  sharedMap,
 } from "./state.mjs"
 
 const CHECKIN_MODEL = "particle"
-
-function newTurnId() {
-  try {
-    return crypto.randomUUID()
-  } catch {
-    return `turn-${Date.now()}`
-  }
-}
 
 // 200 也可能是错误信封或空 completion（relay 自己就写明 new-api 栈常这么回流式请求）。
 // 判定：无 error 信封，且 choices[0] 存在（签到只要有一次真实推理就算活跃）。
@@ -218,4 +212,12 @@ export function createCheckinKeeper({
     tick,
     status: () => ({ signedDate: signedDateOf(lastUid), uid: lastUid, accounts: Object.fromEntries(signedByUid), lastFailure, attempts }),
   }
+}
+
+// 宿主每请求冷启动插件实例：签到器必须跨实例共享（同一份 loaders / 定时器 / inflight 去重），
+// 否则每次冷启动都会新增一条 hourly setInterval + 10s 首跑，跨实例还可能双签撞 429。
+export function sharedCheckinKeeper(options = {}) {
+  const slot = sharedMap("checkinKeeper")
+  if (!slot.keeper) slot.keeper = createCheckinKeeper(options)
+  return slot.keeper
 }

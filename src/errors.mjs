@@ -51,11 +51,21 @@ export function asApiError(error) {
   return new ApiError(message, { status: 502, code: CODES.internalError })
 }
 
+// OpenAI 风格错误 type：按状态码分类，宿主若按 type 分支不会把所有错误都当上游故障。
+function errorTypeOf(status) {
+  if (status === 401) return "authentication_error"
+  if (status === 429) return "rate_limit_error"
+  if (status === 400 || status === 403 || status === 404 || status === 409 || status === 499 || status === 501) {
+    return "invalid_request_error"
+  }
+  return "upstream_error"
+}
+
 export function errorResponse(status, code, message, headers = {}) {
   const payload = {
     error: {
       message: String(message ?? ""),
-      type: "upstream_error",
+      type: errorTypeOf(status),
       code,
       status,
     },

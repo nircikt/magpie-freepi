@@ -1,10 +1,16 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import { mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import { completeLogin, isApiKeyToken, isJwtToken } from "../src/auth.mjs"
 import { createClient } from "../src/client.mjs"
 import { resolveBrowserLogin } from "../src/browser-login.mjs"
 import { json, makeToken } from "./helpers.mjs"
+
+// 测试用临时 DSH_HOME：别读写真实 ~/.dsh/freepi-install.json
+process.env.DSH_HOME = mkdtempSync(join(tmpdir(), "freepi-dsh-inference-"))
 
 const API_KEY = `fp_${"a".repeat(40)}`
 const BAD_KEY = `fp_${"b".repeat(40)}`
@@ -66,6 +72,48 @@ test("API key 模式 relay 直连 inference.freepi.ai，不发送 CLI 专有头"
   assert.equal(call.init.headers.get("authorization"), `Bearer ${API_KEY}`)
   assert.equal(call.init.headers.get("x-client-version"), null)
   assert.equal(mock.calls.some((c) => c.href === API_CHAT), false)
+})
+
+test("API key 模式 stream:true 返回原始 Response 且不缓冲（上游未结束时首块就到）", async () => {
+  const { FreePiPlugin } = await import("../index.mjs")
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const mock = mockFetch({
+    [INFERENCE_CHAT]: () => new Response(new ReadableStream({
+      async start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"A"}}]}\n\n'))
+        await gate
+        controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"))
+        controller.close()
+      },
+    }), { status: 200, headers: { "content-type": "text/event-stream" } }),
+  })
+  const plugin = await FreePiPlugin({}, { fetch: mock.fetchImpl, sleepImpl: async () => {} })
+  const loader = await plugin.auth.loader(async () => ({ access: API_KEY, metadata: { mode: "api_key" } }))
+
+  const fetchPromise = loader.fetch(INFERENCE_CHAT, {
+    method: "POST",
+    body: JSON.stringify({ model: "deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }], stream: true }),
+  })
+  const res = await Promise.race([
+    fetchPromise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("响应被整段缓冲，上游未结束前没有返回")), 400)),
+  ])
+  assert.ok(res instanceof Response, "流式成功路径必须返回原始 Response")
+  assert.equal(res.status, 200)
+  assert.match(res.headers.get("content-type"), /event-stream/u)
+
+  const reader = res.body.getReader()
+  const first = await reader.read()
+  assert.match(new TextDecoder().decode(first.value), /delta/u, "上游还没结束时就能读到首块")
+  release()
+  let rest = ""
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    rest += new TextDecoder().decode(value, { stream: true })
+  }
+  assert.match(rest, /\[DONE\]/u)
 })
 
 test("resolveBrowserLogin 优先读取环境变量中的 API key 并用 /v1/models 验活", async () => {

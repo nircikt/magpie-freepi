@@ -409,11 +409,17 @@ function defaultRoots(env, home) {
   return roots
 }
 
-export function readBrowserTokenCandidates({ roots, env = process.env, home = homedir(), now = () => Date.now() } = {}) {
+// CLI JWT 有效期约 90 天：旧版 30 天 mtime 截止会把 30–90 天前写入但仍有效的登录态漏掉。
+const STORAGE_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000
+
+// 一次扫描产出全部 LevelDB 键值（按浏览器分组），token / API key / Clerk 信号三处复用同一份结果；
+// 旧实现分别扫三遍（登录点一次要读 3 倍磁盘 + 解析 3 倍 LevelDB）。
+function scanBrowserStorage({ roots, env = process.env, home = homedir(), now = () => Date.now() } = {}) {
   const list = roots ?? defaultRoots(env, home)
-  const cutoff = now() - 30 * 24 * 60 * 60 * 1000
-  const pairs = []
+  const cutoff = now() - STORAGE_MAX_AGE_MS
+  const groups = []
   for (const item of list) {
+    const pairs = []
     for (const dir of profileDirs(item.root)) {
       let files
       try {
@@ -438,8 +444,13 @@ export function readBrowserTokenCandidates({ roots, env = process.env, home = ho
         }
       }
     }
+    if (pairs.length > 0) groups.push({ browser: item.name || item.id || "浏览器", pairs })
   }
-  return collectTokenCandidates(pairs)
+  return { groups, pairs: groups.flatMap((group) => group.pairs) }
+}
+
+export function readBrowserTokenCandidates({ roots, env = process.env, home = homedir(), now = () => Date.now() } = {}) {
+  return collectTokenCandidates(scanBrowserStorage({ roots, env, home, now }).pairs)
 }
 
 export async function findBrowserToken({ client, roots, env, home, signal } = {}) {
@@ -533,51 +544,28 @@ export function readEnvTokenCandidates({ env = process.env } = {}) {
 // 检测浏览器里是否存在 freepi.ai 的 Clerk 登录态标记。
 // 网页登录用 Clerk Cookie，localStorage 只有 v1. 完整性令牌，不能当 API Bearer token 用；
 // 但一旦检测到该标记，就可以走 freepi.ai 的网页连接流程，无需 GitHub 设备码。
-export function readBrowserSessionSignals({ roots, env = process.env, home = homedir(), now = () => Date.now() } = {}) {
-  const list = roots ?? defaultRoots(env, home)
-  const cutoff = now() - 30 * 24 * 60 * 60 * 1000
+function sessionSignalsFromScan(scan) {
   const origins = new Set()
   let browser = ""
-  for (const item of list) {
-    for (const dir of profileDirs(item.root)) {
-      let files
-      try {
-        files = readdirSync(dir).filter((f) => /\.log$|\.ldb$/.test(f))
-      } catch {
-        continue
-      }
-      for (const file of files) {
-        let bytes
-        try {
-          const path = join(dir, file)
-          const stat = statSync(path)
-          if (stat.mtimeMs < cutoff || stat.size > 256 * 1024 * 1024) continue
-          bytes = readFileSync(path)
-        } catch {
-          continue
-        }
-        let pairs
-        try {
-          pairs = file.endsWith(".ldb") ? parseLeveldbTablePairs(bytes) : parseLeveldbLogPairs(bytes)
-        } catch {
-          continue
-        }
-        for (const [internalKey, value] of pairs) {
-          const info = parseInternalStorageKey(internalKey)
-          if (!info) continue
-          const key = info.key
-          const isProtect = /^__clerk_protect_st:/u.test(key) || key === "__clerk_protect_pid"
-            || key === "freepi:privacy-consent:v2"
-          if (!isProtect || info.type === 0) continue
-          const text = decodeStorageValue(value)
-          if (key.startsWith("__clerk_protect_st:") && !text.includes("v1.")) continue
-          origins.add(info.origin)
-          if (!browser) browser = item.name || item.id || "浏览器"
-        }
-      }
+  for (const group of scan.groups) {
+    for (const [internalKey, value] of group.pairs) {
+      const info = parseInternalStorageKey(internalKey)
+      if (!info) continue
+      const key = info.key
+      const isProtect = /^__clerk_protect_st:/u.test(key) || key === "__clerk_protect_pid"
+        || key === "freepi:privacy-consent:v2"
+      if (!isProtect || info.type === 0) continue
+      const text = decodeStorageValue(value)
+      if (key.startsWith("__clerk_protect_st:") && !text.includes("v1.")) continue
+      origins.add(info.origin)
+      if (!browser) browser = group.browser
     }
   }
   return { signedIn: origins.size > 0, origins: [...origins], browser }
+}
+
+export function readBrowserSessionSignals({ roots, env = process.env, home = homedir(), now = () => Date.now() } = {}) {
+  return sessionSignalsFromScan(scanBrowserStorage({ roots, env, home, now }))
 }
 
 function cdpEndpoint({ roots, env = process.env, home = homedir() } = {}) {
@@ -657,7 +645,8 @@ export async function readCdpFreepiCookie({ roots, env = process.env, home = hom
 }
 
 // Inference API key（freepi.ai/dashboard/api）：环境变量、本地密钥文件、浏览器 Local Storage。
-export function readApiKeyCandidates({ roots, env = process.env, home = homedir() } = {}) {
+// scan 由调用方传入时复用同一份扫描结果，避免登录一次点击把 LevelDB 读两遍。
+function apiKeyCandidatesFromScan(scan, { env = process.env, home = homedir() } = {}) {
   const out = []
   const push = (raw, label) => {
     const token = normalizeToken(raw)
@@ -684,51 +673,28 @@ export function readApiKeyCandidates({ roots, env = process.env, home = homedir(
       // 密钥文件不存在
     }
   }
-  const list = roots ?? defaultRoots(env, home)
-  const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000
-  for (const item of list) {
-    for (const dir of profileDirs(item.root)) {
-      let files
-      try {
-        files = readdirSync(dir).filter((f) => /\.log$|\.ldb$/.test(f))
-      } catch {
-        continue
-      }
-      for (const file of files) {
-        let bytes
-        try {
-          const path = join(dir, file)
-          const stat = statSync(path)
-          if (stat.mtimeMs < cutoff || stat.size > 256 * 1024 * 1024) continue
-          bytes = readFileSync(path)
-        } catch {
-          continue
-        }
-        let pairs
-        try {
-          pairs = file.endsWith(".ldb") ? parseLeveldbTablePairs(bytes) : parseLeveldbLogPairs(bytes)
-        } catch {
-          continue
-        }
-        const latest = new Map()
-        for (const [internalKey, value] of pairs) {
-          const info = parseInternalStorageKey(internalKey)
-          if (!info || info.type === 0 || /__clerk/u.test(info.key) || !/(?:api[_\-]?key|freepi)/iu.test(info.key)) continue
-          const id = `${info.origin}|${info.key}`
-          const prev = latest.get(id)
-          if (!prev || info.sequence >= prev.sequence) latest.set(id, value)
-        }
-        for (const [id, value] of latest) {
-          const text = decodeStorageValue(value)
-          const candidate = text.startsWith("{")
-            ? (() => { try { const parsed = JSON.parse(text); return parsed?.api_key || parsed?.apiKey || parsed?.key || parsed?.token || "" } catch { return "" } })()
-            : text.replace(/^"|"$/gu, "")
-          push(candidate, `浏览器 ${id}`)
-        }
-      }
+  for (const group of scan.groups) {
+    const latest = new Map()
+    for (const [internalKey, value] of group.pairs) {
+      const info = parseInternalStorageKey(internalKey)
+      if (!info || info.type === 0 || /__clerk/u.test(info.key) || !/(?:api[_\-]?key|freepi)/iu.test(info.key)) continue
+      const id = `${info.origin}|${info.key}`
+      const prev = latest.get(id)
+      if (!prev || info.sequence >= prev.sequence) latest.set(id, value)
+    }
+    for (const [id, value] of latest) {
+      const text = decodeStorageValue(value)
+      const candidate = text.startsWith("{")
+        ? (() => { try { const parsed = JSON.parse(text); return parsed?.api_key || parsed?.apiKey || parsed?.key || parsed?.token || "" } catch { return "" } })()
+        : text.replace(/^"|"$/gu, "")
+      push(candidate, `浏览器 ${id}`)
     }
   }
   return out
+}
+
+export function readApiKeyCandidates({ roots, env = process.env, home = homedir(), now = () => Date.now() } = {}) {
+  return apiKeyCandidatesFromScan(scanBrowserStorage({ roots, env, home, now }), { env, home })
 }
 
 /**
@@ -740,7 +706,9 @@ export function readApiKeyCandidates({ roots, env = process.env, home = homedir(
  * 5) 完全没有浏览器登录痕迹时才返回 none，由调用方回退 GitHub 设备码。
  */
 export async function resolveBrowserLogin({ client, roots, env = process.env, home = homedir(), fetchImpl = globalThis.fetch, signal } = {}) {
-  for (const candidate of readApiKeyCandidates({ roots, env, home }).slice(0, 8)) {
+  // 整个登录流程只扫一遍 LevelDB：API key / CLI JWT / Clerk 登录信号都从这份结果派生。
+  const scan = scanBrowserStorage({ roots, env, home })
+  for (const candidate of apiKeyCandidatesFromScan(scan, { env, home }).slice(0, 8)) {
     if (signal?.aborted) {
       throw new ApiError("读取浏览器登录态已取消", { status: 499, code: CODES.signInRequired })
     }
@@ -754,7 +722,7 @@ export async function resolveBrowserLogin({ client, roots, env = process.env, ho
     }
   }
 
-  const browserCandidates = readBrowserTokenCandidates({ roots, env, home })
+  const browserCandidates = collectTokenCandidates(scan.pairs)
   const candidates = [...browserCandidates, ...readCliTokenCandidates({ env, home }), ...readEnvTokenCandidates({ env })]
   let sawClerk = false
   for (const candidate of candidates.slice(0, 12)) {
@@ -779,7 +747,7 @@ export async function resolveBrowserLogin({ client, roots, env = process.env, ho
   const cookie = await readCdpFreepiCookie({ roots, env, home, fetchImpl })
   if (cookie) return { kind: "connect", cookie, via: "cdp" }
 
-  const signals = readBrowserSessionSignals({ roots, env, home })
+  const signals = sessionSignalsFromScan(scan)
   if (signals.signedIn) return { kind: "connect", cookie: "", via: signals.browser }
 
   return { kind: "none", sawClerk }

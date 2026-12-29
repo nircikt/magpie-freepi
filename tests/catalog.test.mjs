@@ -54,6 +54,19 @@ test("上下文/输出/reasoning/工具按 CLI；输入模态按 MODEL_INPUTS", 
   }
 })
 
+test("contextWindowFor 采用 CLI 分模型窗口：小窗口不被 262K 基线抬高，未知才回退基线", () => {
+  assert.equal(contextWindowFor("gpt-oss-20b"), 131_072)
+  assert.equal(contextWindowFor("qwen3.7-flash"), 185_000)
+  assert.equal(contextWindowFor("gpt-6.2-astra"), 195_000)
+  assert.equal(contextWindowFor("deepseek-v4.1-flash-1017-ultrafast"), 200_000)
+  assert.equal(contextWindowFor("deepseek-v4.1-flash-600tps"), 200_000)
+  assert.equal(contextWindowFor("abliterated-large-v2"), 200_000)
+  assert.equal(contextWindowFor("deepseek-v4.1-flash"), 420_000)
+  assert.equal(contextWindowFor("particle"), 420_000)
+  assert.equal(contextWindowFor("freepi/qwen3.7-flash"), 185_000)
+  assert.equal(contextWindowFor("some-unknown-model"), CLI_CONTEXT_WINDOW)
+})
+
 test("多模态只给实测/站点确认的 4 个模型", () => {
   const providerModels = modelsForProvider()
   assert.deepEqual(providerModels["deepseek-v4.1-flash"].modalities.input, ["text", "image"])

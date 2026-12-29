@@ -1,4 +1,8 @@
+import { createRequire } from "node:module"
 import { ORIGIN, INFERENCE_ORIGIN, BROWSER_ORIGIN, CLIENT_VERSION, CONSENT_VERSION, REQUEST_TIMEOUT_MS, CHAT_TIMEOUT_MS } from "./provider.mjs"
+
+const VERSION = createRequire(import.meta.url)("../package.json").version
+export const USER_AGENT = `magpie-freepi/${VERSION}`
 
 function localeDefaults() {
   try {
@@ -25,6 +29,29 @@ function timeoutSignal(ms, signal) {
   if (list.length === 0) return undefined
   if (list.length === 1) return list[0]
   return AbortSignal.any(list)
+}
+
+// bodyTimeout=true：总超时覆盖到响应体读完（AbortSignal.timeout 一直挂在 fetch 上）。
+// bodyTimeout=false：超时只覆盖「等到响应头」，拿到 Response 后立即清掉计时器；
+// 流式响应体由 relay 的空闲看门狗（120s 无 data: 才断）盯着，不会被 600s 总时长硬切。
+async function fetchWithDeadline(fetchImpl, url, init, { timeout, signal, bodyTimeout = true } = {}) {
+  if (bodyTimeout) return fetchImpl(url, { ...init, signal: timeoutSignal(timeout, signal) })
+  const controller = new AbortController()
+  const onAbort = () => controller.abort(signal?.reason)
+  if (signal) {
+    if (signal.aborted) controller.abort(signal.reason)
+    else signal.addEventListener("abort", onAbort, { once: true })
+  }
+  let timer = null
+  if (Number.isFinite(timeout) && timeout > 0) {
+    timer = setTimeout(() => controller.abort(new DOMException("等待响应头超时", "TimeoutError")), timeout)
+    timer.unref?.()
+  }
+  try {
+    return await fetchImpl(url, { ...init, signal: controller.signal })
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 async function readJson(res) {
@@ -56,8 +83,10 @@ export function createClient({ fetchImpl = globalThis.fetch } = {}) {
     appHeaders = true,
     timeout = REQUEST_TIMEOUT_MS,
     signal,
+    bodyTimeout = true,
   } = {}) {
     const h = new Headers()
+    if (!h.has("user-agent")) h.set("user-agent", USER_AGENT)
     if (appHeaders) {
       for (const [key, value] of Object.entries(APP_HEADERS)) h.set(key, value)
     }
@@ -75,12 +104,11 @@ export function createClient({ fetchImpl = globalThis.fetch } = {}) {
       if (!h.has("content-type")) h.set("content-type", "application/json")
     }
 
-    return fetchImpl(`${ORIGIN}${path}`, {
+    return fetchWithDeadline(fetchImpl, `${ORIGIN}${path}`, {
       method,
       headers: h,
       body: payload,
-      signal: timeoutSignal(timeout, signal),
-    })
+    }, { timeout, signal, bodyTimeout })
   }
 
   return {
@@ -210,6 +238,8 @@ export function createClient({ fetchImpl = globalThis.fetch } = {}) {
         appHeaders: false,
         timeout,
         signal,
+        // 流式：600s 总超时只覆盖到响应头，响应体交给 relay 的 120s 空闲看门狗
+        bodyTimeout: !stream,
       })
     },
 
@@ -217,7 +247,7 @@ export function createClient({ fetchImpl = globalThis.fetch } = {}) {
     async inferenceModels(apiKey, { signal } = {}) {
       try {
         const res = await fetchImpl(`${INFERENCE_ORIGIN}/v1/models`, {
-          headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" },
+          headers: { authorization: `Bearer ${apiKey}`, accept: "application/json", "user-agent": USER_AGENT },
           signal: timeoutSignal(REQUEST_TIMEOUT_MS, signal),
         })
         return readJson(res)
@@ -226,19 +256,19 @@ export function createClient({ fetchImpl = globalThis.fetch } = {}) {
       }
     },
 
+    // 返回原始 fetch Response：流式时绝对不能先 res.text()（会把整条 SSE 缓冲完再交出去）。
     async inferenceChat({ apiKey, bodyText, stream, signal, timeout = CHAT_TIMEOUT_MS }) {
       const h = new Headers({
         authorization: `Bearer ${apiKey}`,
         "content-type": "application/json",
         accept: stream ? "text/event-stream" : "application/json",
+        "user-agent": USER_AGENT,
       })
-      const res = await fetchImpl(`${INFERENCE_ORIGIN}/v1/chat/completions`, {
+      return fetchWithDeadline(fetchImpl, `${INFERENCE_ORIGIN}/v1/chat/completions`, {
         method: "POST",
         headers: h,
         body: bodyText,
-        signal: timeoutSignal(timeout, signal),
-      })
-      return { status: res.status, headers: res.headers, text: await res.text().catch(() => ""), res }
+      }, { timeout, signal, bodyTimeout: !stream })
     },
   }
 }

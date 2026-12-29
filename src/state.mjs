@@ -96,15 +96,19 @@ export function loadSignedDate(dir, uid = "") {
 }
 
 export function saveSignedDate(dir, uid, date) {
+  const file = checkinFile(dir)
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`
   try {
     const { accounts } = readCheckinState(dir)
     const next = { ...accounts }
     if (uid) next[uid] = date
-    const file = checkinFile(dir)
     fs.mkdirSync(path.dirname(file), { recursive: true })
     // 兼容旧格式：signedDate 保留为「最近一次签到日」，供老版本/人工排查阅读。
-    fs.writeFileSync(file, JSON.stringify({ signedDate: date, at: new Date().toISOString(), accounts: next }))
+    // 临时文件 + rename 原子替换，避免写到一半崩溃留下半个 JSON 把签到去重弄丢。
+    fs.writeFileSync(temp, JSON.stringify({ signedDate: date, at: new Date().toISOString(), accounts: next }), { mode: 0o600 })
+    fs.renameSync(temp, file)
   } catch {
     // 落盘失败不阻断签到（内存态仍去重）
+    try { fs.rmSync(temp, { force: true }) } catch { /* 清理临时文件失败忽略 */ }
   }
 }

@@ -6,7 +6,7 @@
 ## 命令
 
 ```bash
-npm test          # 124 个单元测试
+npm test          # 135 个单元测试
 npm run check     # 入口唯一函数 / 模型能力布尔值 / 无本机路径
 npm run probe     # 真机探测（花少量额度）
 # FREEPI_TOKEN=... node scripts/probe-live.mjs
@@ -33,8 +33,8 @@ npm run probe     # 真机探测（花少量额度）
 6. **模型表来自官方 CLI 的 `/client-version`**：`src/catalog.mjs` 调
    `GET /client-version`，按 `free` / `usage_x` / `section` / `note` 生成条目，
    过滤 `unavailable: true`（当前是 2 个 Gemini）。拉不到才回退
-   `src/provider.mjs` 的 `MODEL_DEFS`（32 个可用模型，与 2026-12-11 live 对齐）。上下文/输出/reasoning/工具/成本
-   按 CLI：**context 200000 / output 32768 / reasoning=true / 工具由 agent 提供 / cost 0**。
+   `src/provider.mjs` 的 `MODEL_DEFS`（33 个可用模型，与 2026-12-11 live 对齐）。上下文/输出/reasoning/工具/成本
+   按 CLI：**context 按 `contextWindowFor` 分模型窗口（420K / 262K / 185K / 195K / 200K，未知回退 262,144）/ output 32768 / reasoning=true / 工具由 agent 提供 / cost 0**。
    **输入模态不照抄 CLI 的 text**（它走自己的 vision 工具）：`MODEL_INPUTS` 里 4 个模型
    支持图片/视频/音频，其余 text-only。`free` 只给目录里 `free: true` 的 4 个，其余用
    `rate: "xN"`；不要自己从倍率反推免费。
@@ -67,6 +67,17 @@ npm run probe     # 真机探测（花少量额度）
     `authorization: Bearer fpi_...` 发 chat。任一步失败静默回退原有 JWT 路径，
     `FREEPI_API_KEY` / paste-key 模式不走此路径。
 
+## 0.2.16 新增约束（稳定性修复，不要改坏）
+
+16. **DSH 心跳器跨冷启动共享**：`src/dsh-bar.mjs` 把 claim/beat 状态与心跳定时器按 token 放进 globalThis 注册表（`resetDshBars()` 仅测试用），`ensure({ getAuth, force })` 60s 缓存 + 30s 失败负缓存 + inflight 合并；`index.mjs` 必须传入 `fetchImpl` 并复用同一个 `dshBar` 实例。不要再把 `createDshBar` 放进 `loader()` 里按请求重建。
+17. **DSH 身份 401 不直接判账号过期**：`relay.mjs` 遇到 DSH 身份 chat 401 时先回退 JWT 重发一次，仍 401 才回 `session_expired`；DSH 的 `fpi_` 密钥被拒不代表 JWT 坏了。
+18. **签到器也跨实例共享**：`sharedCheckinKeeper` 单例存放 `sharedMap("checkinKeeper")`，定时器/loaders/去重全进程一份。
+19. **`inferenceChat` 返回原始 `Response`**：API key 流式路径直接 `watchStream(res)` 透传，禁止在 client 里 `res.text()` 缓冲；流式 fetch 用「仅等响应头」超时（`bodyTimeout: false`），响应体交给 120s 空闲看门狗。
+20. **上下文窗口 = 官方 id 窗口优先，未知才回退 262,144**：不要再用 `Math.max(CLI_CONTEXT_WINDOW, official)` 把小窗口抬高。
+21. **安装密钥损坏可自愈**：`loadInstallSecret` 遇到坏 JSON 用 tmp+rename 原子覆盖，不再 ENOENT 抛错让 DSH 永久回退。
+22. **浏览器登录只扫一遍 LevelDB**：`scanBrowserStorage` 一次产出 pairs，token / API key / Clerk 信号复用；mtime 截止 90 天（匹配 JWT 有效期）。
+23. **`error.type` 按状态码分类**（401 authentication_error / 429 rate_limit_error / 400·403·404·409·499·501 invalid_request_error / 其余 upstream_error）；`user-agent: magpie-freepi/<版本>` 统一由 `client.mjs` 添加。
+
 ## 文件
 
 | 文件 | 管什么 |
@@ -82,7 +93,7 @@ npm run probe     # 真机探测（花少量额度）
 | `src/usage.mjs` | `/me` → 额度窗口 |
 | `src/errors.mjs` | 错误码与 OpenAI 形状错误体 |
 
-## 官方 CLI（free-pi-cli 0.6.28）逆向要点
+## 官方 CLI（free-pi-cli 0.6.45）逆向要点
 
 - 模型目录：`GET /client-version`（Bearer 可选，头 `x-freepi-cost-exp: 1`）→ `models[]`，每项
   `{id, name, display_name, free, usage_x, section?, note?, unavailable?, stats_id?}`；
@@ -90,8 +101,8 @@ npm run probe     # 真机探测（花少量额度）
 - 默认模型：CLI 用 `models[0].id`（当前目录第一条 main 是 `particle`）；插件同样按
   目录第一条 main 标 `default`，静态兜底也把 `particle` 放第一。
 - provider 配置：`baseUrl = api.freepi.ai/v1`，请求头 `x-session-id` +
-  `x-client-version`（0.6.28；服务端最低 0.6.21）、`x-ad-context: none`，模型统一 `contextWindow=200000`、`maxTokens=32768`、
-  `input=["text"]`、`reasoning=true`、`cost=0`。⚠ 这是 CLI 的 agent 配置；Magpie 直接
+  `x-client-version`（0.6.45；服务端最低 0.6.21）、`x-ad-context: none`，模型 `maxTokens=32768`、
+  `input=["text"]`、`reasoning=true`、`cost=0`，`contextWindow` 按 `contextWindowFor` 分模型取值。⚠ 这是 CLI 的 agent 配置；Magpie 直接
   透传图片，所以插件按 `MODEL_INPUTS` 给 4 个模型标了图片/视频/音频。
 - `/model_requires_credits`（young 账号用 Kimi）：映射 429，让宿主换 established 账号。
 - 2026-11-18 目录：18 个可用模型，新增 `hy4-flash`（x0.2）；Kimi 变 `premium credits`（x22），
@@ -113,10 +124,11 @@ npm run probe     # 真机探测（花少量额度）
 
 ## 本机现状
 
-- 安装方式：`magpie plugin add D:\DSH NEXT\Harness\dsh-home\plugin-src\magpie-freepi`（path 安装，改代码后重启 magpie 生效）。
+- 安装方式：`magpie plugin add github:nircikt/magpie-freepi#v0.2.16`（GitHub Release 安装；旧的 path 安装 `D:\DSH NEXT\...` 已过时）。
 - provider id：`freepi`；模型前缀：`freepi/<model>`。
 - 已用本机 token 登录，卡片账号 `999AAAXXX`；旧 `freepi-proxy/accounts.json` 已删除。
 - 与 Python 反代同时跑同一个 token 会互相抢并发；调试时只留一个。
+- 本机 `~/.dsh/freepi-install.json` 合法存在 → DSH 身份链路启用；心跳由 globalThis 注册表保证每账号只有一份。
 
 ## 上游协议要点（2026-11-12 实测）
 

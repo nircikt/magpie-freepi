@@ -197,3 +197,13 @@ test("签到模型从目录首个免费模型动态选取，目录不可用回�
   await keeper.tick()
   assert.equal(JSON.parse(client.calls[0].bodyText).model, "hy4-flash")
 })
+
+test("sharedCheckinKeeper 跨冷启动共享同一实例（定时器/去重只有一份），resetShared 后重建", async () => {
+  const { sharedCheckinKeeper } = await import("../src/checkin.mjs")
+  const first = sharedCheckinKeeper({ client: fakeClient(), logger: () => {} })
+  const second = sharedCheckinKeeper({ client: fakeClient(), logger: () => {} })
+  assert.equal(first, second)
+  resetShared()
+  const third = sharedCheckinKeeper({ client: fakeClient(), logger: () => {} })
+  assert.notEqual(first, third)
+})

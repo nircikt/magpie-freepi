@@ -129,6 +129,7 @@ export function createUsageReader({ client, adKeeper, ttlMs = ME_TTL_MS, failTtl
   const MAX_ENTRIES = 64
 
   function prune() {
+    // 缓存条目 TTL 一致，until 最早 = 最老写入项；失败负缓存（5s TTL）也优先淘汰。
     while (cache.size > MAX_ENTRIES) {
       const oldest = [...cache.entries()].sort((left, right) => left[1].until - right[1].until)[0]
       if (!oldest) break

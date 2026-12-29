@@ -7,10 +7,16 @@ import { join } from "node:path"
 import * as pluginModule from "../index.mjs"
 import { MODEL_DEFS } from "../src/provider.mjs"
 import { resetShared } from "../src/state.mjs"
+import { resetDshBars } from "../src/dsh-bar.mjs"
 import { json, makeToken, sse } from "./helpers.mjs"
 import { logRecord, profileWithStorage } from "./browser-fixture.mjs"
 
-beforeEach(() => resetShared())
+// 测试用临时 DSH_HOME：别读写真实 ~/.dsh/freepi-install.json
+process.env.DSH_HOME = mkdtempSync(join(tmpdir(), "freepi-dsh-mount-"))
+beforeEach(() => {
+  resetShared()
+  resetDshBars()
+})
 
 const TOKEN = makeToken({ sub: "uuid-mount" })
 
@@ -96,6 +102,34 @@ test("loader 返回 baseURL / fetch，并给上游带 Bearer token", async () =>
   assert.equal(chatCall.init.headers.get("x-client-version"), "0.6.45")
   assert.match(chatCall.init.headers.get("x-turn-id"), /^[0-9a-f-]{36}$/u)
   assert.equal(chatCall.init.headers.get("x-ad-context"), "none")
+})
+
+test("DSH 心跳跨冷启动共享：两个插件实例只 claim 一次，chat 走注入 fetch 与官方 DSH 头", async () => {
+  const mock = fetchMock({
+    "https://api.freepi.ai/dsh/frame/claim": () => json({ ok: true, handle: "tester" }),
+    "https://api.freepi.ai/dsh/frame/beat": () => json({ good: true, beat_interval_ms: 60_000 }),
+  })
+  try {
+    for (let i = 0; i < 2; i += 1) {
+      const plugin = await pluginModule.FreePiPlugin({}, { fetch: mock.fetchImpl })
+      const loader = await plugin.auth.loader(async () => ({ access: TOKEN, uid: "uuid-mount" }))
+      const response = await loader.fetch("https://api.freepi.ai/v1/chat/completions", {
+        method: "POST",
+        body: JSON.stringify({ model: "particle", messages: [{ role: "user", content: `hi ${i}` }], stream: true }),
+      })
+      assert.equal(response.status, 200)
+      await response.text()
+    }
+    assert.equal(mock.calls.filter((call) => call.href === "https://api.freepi.ai/dsh/frame/claim").length, 1)
+    assert.equal(mock.calls.filter((call) => call.href === "https://api.freepi.ai/dsh/frame/beat").length, 1)
+    const chat = mock.calls.find((call) => call.href.endsWith("/v1/chat/completions"))
+    assert.ok(chat)
+    assert.equal(chat.init.headers.get("x-freepi-client"), "dsh")
+    assert.match(chat.init.headers.get("authorization"), /^Bearer fpi_/u)
+    assert.match(chat.init.headers.get("user-agent"), /^magpie-freepi\/\d/u)
+  } finally {
+    resetDshBars()
+  }
 })
 
 test("usage 钩子从 /me 算出已用百分比", async () => {

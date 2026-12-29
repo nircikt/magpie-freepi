@@ -259,6 +259,8 @@ function bodyFingerprint(text) {
 }
 
 // 官方 Inference API（OpenAI 兼容）转发：只带 Bearer API key，不刷广告、不签到、不发 CLI 专有头。
+// client.inferenceChat 返回原始 fetch Response：流式时直接透传（绝不整段 res.text() 缓冲），
+// 只有非流式 / 非 200 才读 body 做错误归一。
 async function sendWithApiKey({ client, apiKey, bodyText, stream, signal }) {
   let res
   try {
@@ -266,26 +268,25 @@ async function sendWithApiKey({ client, apiKey, bodyText, stream, signal }) {
   } catch (error) {
     const err = asApiError(error)
     if (signal?.aborted) return errorResponse(499, CODES.clientCanceled, "客户端已取消请求")
+    if (err.status === 504) return errorResponse(504, CODES.upstreamTimeout, `等待 FreePi Inference API 超时：${err.message}`)
     return errorResponse(503, CODES.upstreamUnavailable, `连接 FreePi Inference API 失败：${err.message}`)
   }
 
-  const text = String(res.text ?? "")
   const ctype = String(res.headers?.get?.("content-type") ?? "")
-  if (res.status === 200 && !stream && /json/iu.test(ctype) && text.trimStart().startsWith("{")) {
-    const parsed = parseErrorBody(text)
-    const envelope = errorEnvelopeOf(parsed)
-    if (envelope) {
-      return errorResponse(502, CODES.upstreamError, `FreePi Inference API 返回错误信封：${envelope.message || text.slice(0, 200)}`)
+  if (res.status === 200) {
+    if (stream) return watchStream(res)
+    const text = await res.text().catch(() => "")
+    if (/json/iu.test(ctype) && text.trimStart().startsWith("{")) {
+      const envelope = errorEnvelopeOf(parseErrorBody(text))
+      if (envelope) {
+        return errorResponse(502, CODES.upstreamError, `FreePi Inference API 返回错误信封：${envelope.message || text.slice(0, 200)}`)
+      }
     }
     return responseFrom(200, text, res.headers)
   }
-  if (res.status === 200) {
-    if (!stream) return responseFrom(200, text, res.headers)
-    return watchStream(res)
-  }
 
-  const parsed = parseErrorBody(text)
-  const { message } = parsed
+  const text = await res.text().catch(() => "")
+  const { message } = parseErrorBody(text)
   if (res.status === 401 || res.status === 403) {
     return errorResponse(401, CODES.sessionExpired, `FreePi API key 无效或已过期，请到 ${API_KEY_DASHBOARD} 重新生成${message ? `（${message}）` : ""}`)
   }
@@ -315,24 +316,26 @@ export function createRelay({
     let useDshBar = false
     if (dshBar && !isApiKeyToken(token)) {
       try {
-        chatToken = await dshBar.ensure()
+        chatToken = await dshBar.ensure({ getAuth })
         useDshBar = true
       } catch {
       }
     }
-    const headers = useDshBar
+    const buildJwtHeaders = () => ({
+      "x-session-id": sessionId,
+      "x-client-version": effectiveClientVersion(CLIENT_VERSION),
+      "x-ad-context": "none",
+      "x-turn-id": turnId || newTurnId(),
+    })
+    let headers = useDshBar
       ? {
         "x-freepi-client": DSH_CLIENT,
         "x-freepi-client-version": DSH_VERSION,
         "x-session-id": sessionId,
         "x-turn-id": turnId || newTurnId(),
       }
-      : {
-        "x-session-id": sessionId,
-        "x-client-version": effectiveClientVersion(CLIENT_VERSION),
-        "x-ad-context": "none",
-        "x-turn-id": turnId || newTurnId(),
-      }
+      : buildJwtHeaders()
+    let dshFallback = false
     // 图片降级：账号 tier 不支持图片时，把图片片段摘掉按纯文本重发一次（见下方 403 分支）。
     let currentBody = body
     let imageStripped = false
@@ -443,6 +446,15 @@ export function createRelay({
       }
 
       if (res.status === 401) {
+        // DSH 身份被拒（安装密钥失效 / 网关不认 fpi_ 密钥）不代表 JWT 失效：
+        // 先回退到 JWT 身份重发一次，仍 401 才报 session_expired，避免把有效账号标成过期。
+        if (useDshBar && !dshFallback && attempt < maxAttempts) {
+          dshFallback = true
+          useDshBar = false
+          chatToken = token
+          headers = buildJwtHeaders()
+          continue
+        }
         return errorResponse(
           401,
           CODES.sessionExpired,
@@ -559,7 +571,7 @@ export function createRelay({
         adsRetried = true
         if (useDshBar) {
           try {
-            chatToken = await dshBar.ensure({ force: true })
+            chatToken = await dshBar.ensure({ getAuth, force: true })
           } catch {
           }
         } else {

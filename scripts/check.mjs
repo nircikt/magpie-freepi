@@ -50,6 +50,32 @@ for (const file of ["README.md", "ERROR-CODES.md", "CHANGELOG.md", "LICENSE"]) {
   if (!fs.existsSync(path.join(ROOT, file))) fail(`缺 ${file}`)
 }
 
+// 版本/文档漂移检查：发版时最容易漏掉的就是 README 的 tag pin、CHANGELOG 顶部与文档里的 CLI 版本。
+if (pkg?.version) {
+  const readme = fs.existsSync(path.join(ROOT, "README.md")) ? readFileSync(path.join(ROOT, "README.md"), "utf8") : ""
+  if (!readme.includes(`#v${pkg.version}`)) {
+    fail(`README.md 的安装命令没有 pin 到当前版本 #v${pkg.version}`)
+  }
+  const changelog = fs.existsSync(path.join(ROOT, "CHANGELOG.md")) ? readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8") : ""
+  const topHeading = changelog.split(/\r?\n/u).find((line) => line.startsWith("## ")) ?? ""
+  if (!topHeading.includes(pkg.version)) {
+    fail(`CHANGELOG.md 顶部标题应包含当前版本 ${pkg.version}，实际：${topHeading || "<空>"}`)
+  }
+}
+
+const providerModule = await import(pathToFileURL(path.join(ROOT, "src/provider.mjs")).href)
+for (const doc of ["AGENTS.md", "docs/protocol.md"]) {
+  const file = path.join(ROOT, doc)
+  if (!fs.existsSync(file)) {
+    fail(`缺 ${doc}`)
+    continue
+  }
+  const text = readFileSync(file, "utf8")
+  if (!text.includes(`free-pi-cli ${providerModule.CLIENT_VERSION}`)) {
+    fail(`${doc} 没写当前 CLI 版本 free-pi-cli ${providerModule.CLIENT_VERSION}（文档漂移）`)
+  }
+}
+
 const sourceFiles = []
 for (const dir of [".", "src"]) {
   const base = path.join(ROOT, dir)

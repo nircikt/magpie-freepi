@@ -45,6 +45,8 @@ jobs:
             echo "bump the version, commit it, and tag that commit" >&2
             exit 1
           fi
+      - name: Check
+        run: npm run check --silent
       - name: Test
         run: npm test --silent
       - name: Publish to npm

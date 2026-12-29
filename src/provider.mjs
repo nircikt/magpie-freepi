@@ -23,8 +23,9 @@ export const CLI_CONTEXT_WINDOW = 262_144
 export const CLI_MAX_OUTPUT = 32_768
 export const CONSENT_VERSION = "4"
 
-// free-pi-cli 0.6.28 的分模型窗口：max(基线, 官方 id 对应窗口)。
-// 原插件把所有模型写死成 200K，主程序会提前截断上下文，长会话变成“读不懂”。
+// free-pi-cli 的分模型窗口：官方 id 有对应窗口就用它（420K / 262K / 185K / 195K / 200K …），
+// 查不到才回退基线 262,144。旧写法 Math.max(基线, 官方窗口) 会把 185K/195K/200K/131K
+// 的小窗口全部抬回 262K，主程序按 262K 预算发请求会撞 context_ceiling。
 const CLI_CONTEXT_WINDOWS = Object.freeze({
   particle: 420_000,
   "deepseek-v4-flash": 420_000,
@@ -49,7 +50,7 @@ export function contextWindowFor(modelId) {
   const id = String(modelId ?? "").trim().split("/").at(-1)
   const official = CLI_CONTEXT_WINDOWS[id]
     ?? (/^deepseek-v4\.1-flash/u.test(id) || /^deepseek-v4-flash/u.test(id) ? 420_000 : undefined)
-  return Math.max(CLI_CONTEXT_WINDOW, Number(official) || 0)
+  return Number(official) || CLI_CONTEXT_WINDOW
 }
 
 export const MODEL_INPUTS = Object.freeze({

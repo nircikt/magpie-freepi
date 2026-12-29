@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.16 — 2026-12-30
+
+- **DSH 心跳器跨冷启动共享**：`createDshBar` 不再放在 `loader()` 里按请求重建；claim/beat 状态与心跳定时器按 token 存进 globalThis 注册表（`__freepiDshRegistryV1`），每个账号只 claim 一次 + 一条心跳（60s 就绪缓存、30s 失败负缓存、inflight 合并）。`index.mjs` 传入 `options.fetch` 的 `fetchImpl`（测试可拦截）；心跳遇 401/`unknown_install` 自动重新 claim；`resetDshBars()` 清定时器（重复请求不再累积 3s beat 循环）。
+- **DSH 身份 chat 401 回退 JWT**：DSH 密钥被拒时先回退 JWT 重发一次，仍 401 才报 `session_expired`，不把有效账号标过期。
+- **损坏的 `freepi-install.json` 自愈**：`loadInstallSecret` 遇到坏 JSON / 非法 secret 用临时文件 + rename 原子覆盖，不再 ENOENT 抛错导致 DSH 路径永久回退。
+- **API key 流式修复**：`inferenceChat` 改为返回原始 `Response`（不再 `res.text()` 整段缓冲）；`sendWithApiKey` 流式直接 `watchStream(res)` 透传，非流式才读 body 做错误信封归一。
+- **流式超时语义**：`CHAT_TIMEOUT_MS` 对流式只覆盖到响应头（`bodyTimeout: false`，拿到 Response 即清计时器），响应体交给 120s 空闲看门狗；活跃长流不再被 600s 总时长硬切。
+- **上下文窗口修正**：`contextWindowFor` 改为「官方 id 窗口优先，未知回退 262,144」，修复 `Math.max` 把 `gpt-oss-20b`(131K)/`qwen3.7-flash`(185K)/`gpt-6.2-astra`(195K)/`deepseek-v4.1-flash-1017-ultrafast`·`600tps`/`abliterated-large-v2`(200K) 抬回 262K 的问题。
+- **签到器跨冷启动共享**：新增 `sharedCheckinKeeper`（`sharedMap("checkinKeeper")` 单例），定时器/loaders/去重/attempts 全进程一份；`checkin.mjs` 复用 `ids.mjs` 的 `newTurnId`。
+- **浏览器登录优化**：新增 `scanBrowserStorage` 一次扫描 LevelDB，token / API key / Clerk 信号复用同一份结果（不再扫 3 遍）；mtime 截止 30 天 → 90 天（匹配 JWT 有效期）。
+- **错误体与请求头**：`error.type` 按状态码分类（authentication_error / rate_limit_error / invalid_request_error / upstream_error）；`client.mjs` 统一加 `user-agent: magpie-freepi/<版本>`；删除 loader 里未生效的 `headers` 与重复 rethrow；`config` 不再每次 `readFileSync` package.json。
+- **落盘原子化**：`saveSignedDate` 用临时文件 + rename，避免写一半留下坏 JSON。
+- **工具链与文档**：新增 `tests/dsh-bar.test.mjs` 扩充（共享/负缓存/心跳 401/损坏文件/401 回退等）、推理流式、上下文窗口、签到共享测试；测试 124 → 135，全部通过；`scripts/check.mjs` 增加 README tag pin / CHANGELOG 顶部版本 / 文档 CLI 版本漂移检查；`publish.yml` 发版前跑 `npm run check`；README pin 升到 `v0.2.16`，同步 `AGENTS.md`、`docs/protocol.md`、`ERROR-CODES.md`（CLI 0.6.45、33 个模型、分模型窗口、DSH 章节）。
+
 ## 0.2.15 — 2026-12-30
 
 - 逆向复刻官方 `dsh-free-pi-official` 的「安装密钥 + 广告条在线心跳」协议：复用 `$DSH_HOME/freepi-install.json` 的 `fpi_...` 安装密钥，用已有 GitHub JWT 调 `/dsh/frame/claim` 与 `/dsh/frame/beat`，chat 以官方 DSH 身份（`x-freepi-client: dsh`、`x-freepi-client-version: 0.1.0-beta.3`）发送，非流式与流式均实测 200；任一步失败静默回退原 JWT 路径。

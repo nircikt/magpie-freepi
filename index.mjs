@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 
 import {
@@ -17,14 +16,16 @@ import { resolveBrowserLogin } from "./src/browser-login.mjs"
 import { completeLogin, isApiKeyToken, startConnectFlow, startDeviceFlow, tokenOf } from "./src/auth.mjs"
 import { createClient } from "./src/client.mjs"
 import { createAdKeeper } from "./src/ads.mjs"
-import { createCheckinKeeper } from "./src/checkin.mjs"
+import { sharedCheckinKeeper } from "./src/checkin.mjs"
 import { createUsageReader } from "./src/usage.mjs"
 import { createCatalogReader } from "./src/catalog.mjs"
 import { createRelay } from "./src/relay.mjs"
 import { createDshBar } from "./src/dsh-bar.mjs"
 import { CODES, errorResponse } from "./src/errors.mjs"
 
-const VERSION = createRequire(import.meta.url)("./package.json").version
+const PKG = createRequire(import.meta.url)("./package.json")
+const VERSION = PKG.version
+const PROVIDER_WEBSITE = PKG.magpie.providers.freepi.website
 
 function errorText(error) {
   return String(error?.message ?? error ?? "登录失败")
@@ -44,8 +45,17 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
       }
   const adKeeper = createAdKeeper({ client, fetchImpl, logger })
   const catalogReader = createCatalogReader({ client })
-  const checkinKeeper = createCheckinKeeper({ client, catalogReader, logger })
+  // 宿主每请求冷启动插件实例：签到器 / DSH 心跳器都跨实例共享（globalThis 注册表），
+  // 否则每个请求都会多一份定时器并重复 claim/beat。
+  const checkinKeeper = sharedCheckinKeeper({ client, catalogReader, logger })
   const usageReader = createUsageReader({ client, adKeeper })
+  const dshBar = createDshBar({
+    fetchImpl,
+    logger: (message) => {
+      if (typeof options?.log === "function") options.log(message)
+      else logger({ service: "freepi-dsh", level: "info", message: String(message) })
+    },
+  })
   const complete = (token) => completeLogin(token, { client, adKeeper })
   const loginCallback = (loadToken) => async (_value, { signal } = {}) => {
     try {
@@ -58,7 +68,6 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
   return {
     config: async (cfg) => {
       cfg.provider ??= {}
-      const PROVIDER_WEBSITE = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).magpie.providers.freepi.website
       cfg.provider[PROVIDER] ??= {
         name: PROVIDER_NAME,
         npm: SDK,
@@ -98,13 +107,7 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
           type: "oauth",
           label: "读取浏览器登录态（Chrome / Edge / Brave）",
           async authorize(_inputs, { signal } = {}) {
-            let found
-            try {
-              found = await resolveBrowserLogin({ client, signal })
-            } catch (error) {
-              if (signal?.aborted || error?.name === "AbortError") throw error
-              throw error
-            }
+            const found = await resolveBrowserLogin({ client, signal })
 
             if (found.kind === "token") {
               const label = found.source?.label || `浏览器（${found.source?.origin || "本地凭据"}）`
@@ -188,7 +191,6 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
         const loaderBase = {
           baseURL: jwtMode ? BASE : INFERENCE_BASE,
           apiKey: "",
-          headers: { "user-agent": `magpie-freepi/${VERSION}` },
         }
         if (!tokenOf(auth)) {
           return {
@@ -208,7 +210,7 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
             client,
             adKeeper,
             catalogReader,
-            dshBar: createDshBar({ getAuth, logger: (msg) => options?.log?.(msg) }),
+            dshBar,
             ...(options?.sleepImpl ? { sleepImpl: options.sleepImpl } : {}),
           }),
         }
