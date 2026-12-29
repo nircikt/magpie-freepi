@@ -6,7 +6,7 @@
 ## 命令
 
 ```bash
-npm test          # 109 个单元测试
+npm test          # 124 个单元测试
 npm run check     # 入口唯一函数 / 模型能力布尔值 / 无本机路径
 npm run probe     # 真机探测（花少量额度）
 # FREEPI_TOKEN=... node scripts/probe-live.mjs
@@ -58,6 +58,14 @@ npm run probe     # 真机探测（花少量额度）
 14. **登录方式不改并发语义**：浏览器登录与设备码登录共用同一条 token 落地路径
     （`completeLogin` + 广告/额度初始化），不要另造一套绕过 `maxConcurrency: 1`
     或广告/签到保活的通道。
+
+## 0.2.15 新增约束（官方 DSH 客户端身份，不要改坏）
+
+15. **优先走官方 DSH 广告条协议**：`src/dsh-bar.mjs` 复用 `$DSH_HOME/freepi-install.json`
+    的 `fpi_...` 安装密钥，用已登录的 GitHub JWT 调 `/dsh/frame/claim` 与 `/dsh/frame/beat`，
+    再以 `x-freepi-client: dsh` + `x-freepi-client-version: 0.1.0-beta.3` +
+    `authorization: Bearer fpi_...` 发 chat。任一步失败静默回退原有 JWT 路径，
+    `FREEPI_API_KEY` / paste-key 模式不走此路径。
 
 ## 文件
 

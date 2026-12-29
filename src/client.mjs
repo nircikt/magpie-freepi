@@ -1,4 +1,4 @@
-import { ORIGIN, CLIENT_VERSION, CONSENT_VERSION, REQUEST_TIMEOUT_MS, CHAT_TIMEOUT_MS } from "./provider.mjs"
+import { ORIGIN, INFERENCE_ORIGIN, BROWSER_ORIGIN, CLIENT_VERSION, CONSENT_VERSION, REQUEST_TIMEOUT_MS, CHAT_TIMEOUT_MS } from "./provider.mjs"
 
 function localeDefaults() {
   try {
@@ -121,6 +121,49 @@ export function createClient({ fetchImpl = globalThis.fetch } = {}) {
       }))
     },
 
+    // “Connect this terminal”：用浏览器已登录的 freepi.ai 会话换取 API JWT，无需 GitHub 设备码。
+    async connectStart({ consentVersion = CONSENT_VERSION, client = {} } = {}) {
+      return readJson(await request("/auth/connect/start", {
+        method: "POST",
+        body: { consent_version: consentVersion, client },
+        appHeaders: false,
+        timeout: 15_000,
+      }))
+    },
+
+    async connectPoll(sessionId, pollSecret, { signal } = {}) {
+      return readJson(await request("/auth/connect/poll", {
+        method: "POST",
+        body: { session_id: sessionId, poll_secret: pollSecret },
+        appHeaders: false,
+        timeout: 120_000,
+        signal,
+      }))
+    },
+
+    // 仅在已拿到浏览器 __session Cookie（如 CDP）时静默调用，等价于在 /connect 页面点 Connect。
+    async connectApprove({ connectToken, cookie, signal } = {}) {
+      const h = new Headers({
+        "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
+        "content-type": "application/json",
+        accept: "application/json",
+        origin: BROWSER_ORIGIN,
+        referer: `${BROWSER_ORIGIN}/connect`,
+      })
+      if (cookie) h.set("cookie", cookie)
+      try {
+        const res = await fetchImpl(`${BROWSER_ORIGIN}/api/connect`, {
+          method: "POST",
+          headers: h,
+          body: JSON.stringify({ token: connectToken, decision: "approve" }),
+          signal: timeoutSignal(15_000, signal),
+        })
+        return readJson(res)
+      } catch (error) {
+        return { status: 0, text: "", data: null, error }
+      }
+    },
+
     async adsNext(token, session, slot, { signal, turnId } = {}) {
       return readJson(await request(`/ads/next?slot=${encodeURIComponent(slot)}`, {
         token,
@@ -168,6 +211,34 @@ export function createClient({ fetchImpl = globalThis.fetch } = {}) {
         timeout,
         signal,
       })
+    },
+
+    // 官方 Inference API（OpenAI 兼容）：用 freepi.ai/dashboard/api 签发的 API key，不发送 CLI 专有头。
+    async inferenceModels(apiKey, { signal } = {}) {
+      try {
+        const res = await fetchImpl(`${INFERENCE_ORIGIN}/v1/models`, {
+          headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" },
+          signal: timeoutSignal(REQUEST_TIMEOUT_MS, signal),
+        })
+        return readJson(res)
+      } catch (error) {
+        return { status: 0, text: "", data: null, error }
+      }
+    },
+
+    async inferenceChat({ apiKey, bodyText, stream, signal, timeout = CHAT_TIMEOUT_MS }) {
+      const h = new Headers({
+        authorization: `Bearer ${apiKey}`,
+        "content-type": "application/json",
+        accept: stream ? "text/event-stream" : "application/json",
+      })
+      const res = await fetchImpl(`${INFERENCE_ORIGIN}/v1/chat/completions`, {
+        method: "POST",
+        headers: h,
+        body: bodyText,
+        signal: timeoutSignal(timeout, signal),
+      })
+      return { status: res.status, headers: res.headers, text: await res.text().catch(() => ""), res }
     },
   }
 }

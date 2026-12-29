@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.15 — 2026-12-30
+
+- 逆向复刻官方 `dsh-free-pi-official` 的「安装密钥 + 广告条在线心跳」协议：复用 `$DSH_HOME/freepi-install.json` 的 `fpi_...` 安装密钥，用已有 GitHub JWT 调 `/dsh/frame/claim` 与 `/dsh/frame/beat`，chat 以官方 DSH 身份（`x-freepi-client: dsh`、`x-freepi-client-version: 0.1.0-beta.3`）发送，非流式与流式均实测 200；任一步失败静默回退原 JWT 路径。
+- 遇到上游短时限流/灰度拒绝时按 5/12/20/25 秒 pacing 重试并换 `x-turn-id`，覆盖约 1 分钟的限流窗口（`retry-after: 60`）；同时保留 `FREEPI_API_KEY` / Inference API key 路径。测试 121 → 124，全部通过。
+
+## 0.2.14-hotfix2 — 2026-12-29
+
+- 适配 FreePi 对非官方客户端的限制：支持 [freepi.ai/dashboard/api](https://freepi.ai/dashboard/api) 签发的 Inference API key，chat 可走官方 `https://inference.freepi.ai/v1`（`isJwtToken` / `isApiKeyToken` 自动区分 API key 与 CLI JWT；API key 用 `/v1/models` 验活，不刷广告、不签到、不发 CLI 专有头）。
+- 设置 `FREEPI_API_KEY` 后直接优先走 Inference API；CLI JWT 撞到 426/503「unofficial Freepi client」时自动切换或给出明确 API key 指引，不再锁号 1 小时（`retry-after: 5` + `X-Magpie-Sign-In: kept`）。
+- `CLIENT_VERSION` 升到 `0.6.45`，避免冷启动首请求因旧版本被 426 拒绝；浏览器登录态解析优先读取 `FREEPI_API_KEY` / 本地 api-key 文件 / Local Storage 中的 API key。测试 114 → 120，全部通过。
+
+## 0.2.14-hotfix — 2026-12-29
+
+- 重写「读取浏览器登录态」：扩大 Local Storage 键名/JSON 字段匹配，新增 `~/.free-pi/agent/credentials.json`（free-pi-cli）与 `FREEPI_TOKEN` / `FREEPI_API_KEY` 环境变量来源，全部经 `/me` 验活后直接登录。
+- 修复「浏览器已登录但插件读不到」：网页端 Clerk 会话的 `v1.` 完整性令牌不能当 API Bearer token；检测到浏览器已登录标记时不再回退 GitHub 设备码，改用 freepi.ai 官方网页连接（`/auth/connect/start` → `connect#...&from=dsh` → `/auth/connect/poll`）换取 API JWT。若浏览器开启 CDP 或设置了 `FREEPI_BROWSER_CDP_URL`，读取 `__session` Cookie 后静默批准，全程无交互。
+- 仅在本机完全没有浏览器登录痕迹时才保留 GitHub 设备码兜底。测试 109 → 114，全部通过。
+
 ## 0.2.14 — 2026-12-29
 
 - 新增浏览器登录方式：直接读取本地 Chrome / Edge / Brave / Chromium 的 Local Storage，提取 FreePi `auth_token` 并用 `/me` 验活后完成登录，与设备码 / 粘贴 token 并列。

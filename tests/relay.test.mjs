@@ -266,7 +266,7 @@ test("426 / upgrade_required → 503，提示更新客户端而不是裸 426", a
   const body = await response.json()
   assert.equal(body.error.code, "upstream_unavailable")
   assert.match(body.error.message, /更新客户端版本/u)
-  assert.match(body.error.message, /0\.6\.28/u)
+  assert.match(body.error.message, /0\.6\.45/u)
   assert.equal(response.headers.get("retry-after"), "3600")
 })
 
@@ -468,11 +468,11 @@ test("流式空闲看门狗：首块后挂死超阈值则中断流（不等满�
 test("客户端版本向上协商到上游 min（不低于 min，避免全量 426）", async () => {
   const { noteClientVersion, resetShared } = await import("../src/state.mjs")
   resetShared()
-  noteClientVersion({ min: "0.6.40", latest: "0.6.41" })
+  noteClientVersion({ min: "0.6.50", latest: "0.6.51" })
   const client = clientFrom([sse('data: {}\n\n')])
   const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "particle", messages: [], stream: true }))
   assert.equal(response.status, 200)
-  assert.equal(client.chatCalls[0].headers["x-client-version"], "0.6.40")
+  assert.equal(client.chatCalls[0].headers["x-client-version"], "0.6.50")
   await response.text()
   resetShared()
 })

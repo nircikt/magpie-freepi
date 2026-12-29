@@ -1,6 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import {
   collectTokenCandidates,
@@ -8,7 +10,10 @@ import {
   findBrowserToken,
   parseInternalStorageKey,
   parseLeveldbLogPairs,
+  readBrowserSessionSignals,
   readBrowserTokenCandidates,
+  readCliTokenCandidates,
+  resolveBrowserLogin,
 } from "../src/browser-login.mjs"
 import { encodedKey, logRecord, profileWithStorage } from "./browser-fixture.mjs"
 
@@ -104,4 +109,47 @@ test("只有 Clerk 会话时给出明确的设备码登录提示", async () => {
   } finally {
     rmSync(fixture.base, { recursive: true, force: true })
   }
+})
+
+test("readBrowserSessionSignals 识别 Clerk 已登录会话，resolveBrowserLogin 返回 connect 而非设备码", async () => {
+  const key = Buffer.from("_https://freepi.ai\0__clerk_protect_st:clerk.freepi.ai", "latin1")
+  const value = Buffer.from(JSON.stringify({ token: CLERK_TOKEN }))
+  const fixture = fixtureRoot(logRecord([[1, key, value]]))
+  const roots = [{ id: "chrome", name: "Chrome", root: fixture.root }]
+  const client = { me: async () => ({ status: 401, data: { code: "unauthorized" } }) }
+  try {
+    const signals = readBrowserSessionSignals({ roots })
+    assert.equal(signals.signedIn, true)
+    assert.deepEqual(signals.origins, ["https://freepi.ai"])
+    const found = await resolveBrowserLogin({ client, roots })
+    assert.equal(found.kind, "connect")
+    assert.equal(found.cookie, "")
+    assert.equal(found.via, "Chrome")
+  } finally {
+    rmSync(fixture.base, { recursive: true, force: true })
+  }
+})
+
+test("readCliTokenCandidates 读取 free-pi-cli 的 credentials.json", () => {
+  const base = mkdtempSync(join(tmpdir(), "freepi-cli-creds-"))
+  const path = join(base, "credentials.json")
+  writeFileSync(path, JSON.stringify({ token: API_TOKEN, issuer: "https://api.freepi.ai" }))
+  try {
+    const list = readCliTokenCandidates({ env: { FREEPI_CREDENTIALS_PATH: path }, home: base })
+    assert.equal(list.length, 1)
+    assert.equal(list[0].token, API_TOKEN)
+    assert.equal(list[0].source.label, "free-pi-cli credentials.json")
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test("新键名与 JSON 字段中的 API JWT 也能直接从浏览器读出", () => {
+  const pairs = [
+    [encodedKey("https://freepi.ai", "freepi.api_key", 7), Buffer.from(JSON.stringify({ apiKey: API_TOKEN }))],
+    [encodedKey("https://freepi.ai", "session_token", 8), Buffer.from(JSON.stringify({ jwt: API_TOKEN }))],
+  ]
+  const candidates = collectTokenCandidates(pairs)
+  assert.equal(candidates.length, 2)
+  assert.equal(candidates.every((c) => c.token === API_TOKEN && c.apiLike), true)
 })

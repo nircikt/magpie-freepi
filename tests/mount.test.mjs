@@ -93,7 +93,7 @@ test("loader 返回 baseURL / fetch，并给上游带 Bearer token", async () =>
   assert.equal(chatCall.init.headers.get("authorization"), `Bearer ${TOKEN}`)
   assert.equal(chatCall.init.headers.get("accept"), "text/event-stream")
   assert.match(chatCall.init.headers.get("x-session-id"), /^magpie-/u)
-  assert.equal(chatCall.init.headers.get("x-client-version"), "0.6.28")
+  assert.equal(chatCall.init.headers.get("x-client-version"), "0.6.45")
   assert.match(chatCall.init.headers.get("x-turn-id"), /^[0-9a-f-]{36}$/u)
   assert.equal(chatCall.init.headers.get("x-ad-context"), "none")
 })
@@ -200,6 +200,42 @@ test("浏览器登录态：没有可用的 API token 时回退 GitHub 设备码"
     if (previous === undefined) delete process.env.LOCALAPPDATA
     else process.env.LOCALAPPDATA = previous
     rmSync(empty, { recursive: true, force: true })
+  }
+})
+
+test("浏览器已登录 Clerk 会话：走 freepi.ai 网页连接，不再回退 GitHub 设备码", async () => {
+  const protectKey = Buffer.from("_https://freepi.ai\0__clerk_protect_st:clerk.freepi.ai", "latin1")
+  const protectValue = Buffer.from(JSON.stringify({ token: "v1.dummyprotect.dummysignature" }))
+  const fixture = profileWithStorage(logRecord([[1, protectKey, protectValue]]), join("Google", "Chrome", "User Data"))
+  const previous = process.env.LOCALAPPDATA
+  process.env.LOCALAPPDATA = fixture.base
+  const mock = fetchMock({
+    "https://api.freepi.ai/auth/connect/start": () => json({
+      session_id: "sess-connect",
+      poll_secret: "secret-connect",
+      token: "connect-token-43-chars-aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      confirm_code: "ABCD-1234",
+      connect_url: "https://freepi.ai/connect#t=connect-token-43-chars-aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      expires_in: 1800,
+      interval: 1,
+    }),
+    "https://api.freepi.ai/auth/connect/poll": () => json({ token: TOKEN }),
+  })
+  try {
+    const plugin = await pluginModule.FreePiPlugin({}, { fetch: mock.fetchImpl })
+    const method = plugin.auth.methods.find((candidate) => candidate.label.includes("浏览器登录态"))
+    const flow = await method.authorize()
+    assert.equal(flow.opened, false)
+    assert.match(flow.url, /^https:\/\/freepi\.ai\/connect#t=.*&from=dsh$/u)
+    assert.doesNotMatch(flow.instructions, /GitHub 授权页/u)
+    assert.equal(mock.calls.some((c) => c.href.includes("/auth/github/device")), false)
+    const result = await flow.callback()
+    assert.equal(result.type, "success")
+    assert.equal(result.access, TOKEN)
+  } finally {
+    if (previous === undefined) delete process.env.LOCALAPPDATA
+    else process.env.LOCALAPPDATA = previous
+    rmSync(fixture.base, { recursive: true, force: true })
   }
 })
 

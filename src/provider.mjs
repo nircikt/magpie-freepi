@@ -3,10 +3,14 @@ export const PROVIDER_NAME = "FreePi"
 
 export const ORIGIN = "https://api.freepi.ai"
 export const BASE = `${ORIGIN}/v1`
+export const BROWSER_ORIGIN = "https://freepi.ai"
+export const INFERENCE_ORIGIN = "https://inference.freepi.ai"
+export const INFERENCE_BASE = `${INFERENCE_ORIGIN}/v1`
+export const API_KEY_DASHBOARD = "https://freepi.ai/dashboard/api"
 
 export const SDK = "@ai-sdk/openai-compatible"
 
-export const CLIENT_VERSION = "0.6.28"
+export const CLIENT_VERSION = "0.6.45"
 
 export const ME_TTL_MS = 60_000
 export const CHAT_TIMEOUT_MS = 600_000

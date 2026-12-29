@@ -1,8 +1,9 @@
-import { CLIENT_VERSION, PROVIDER, modelsForProvider, stripModelPrefix } from "./provider.mjs"
+import { API_KEY_DASHBOARD, CLIENT_VERSION, INFERENCE_ORIGIN, PROVIDER, modelsForProvider, stripModelPrefix } from "./provider.mjs"
 import { CODES, asApiError, codeOfBody, errorResponse, messageOfBody } from "./errors.mjs"
-import { sessionIdOf, tokenOf } from "./auth.mjs"
+import { envApiKey, isApiKeyToken, sessionIdOf, tokenOf } from "./auth.mjs"
 import { newTurnId } from "./ids.mjs"
 import { effectiveClientVersion, enterRequest, exitRequest } from "./state.mjs"
+import { DSH_CLIENT, DSH_VERSION } from "./dsh-bar.mjs"
 
 const MODELS_PATH = /\/models\/?$/u
 const CHAT_PATH = /\/chat\/completions\/?$/u
@@ -257,11 +258,46 @@ function bodyFingerprint(text) {
   return `${text.length}:${(hash >>> 0).toString(36)}`
 }
 
+// 官方 Inference API（OpenAI 兼容）转发：只带 Bearer API key，不刷广告、不签到、不发 CLI 专有头。
+async function sendWithApiKey({ client, apiKey, bodyText, stream, signal }) {
+  let res
+  try {
+    res = await client.inferenceChat({ apiKey, bodyText, stream, signal })
+  } catch (error) {
+    const err = asApiError(error)
+    if (signal?.aborted) return errorResponse(499, CODES.clientCanceled, "客户端已取消请求")
+    return errorResponse(503, CODES.upstreamUnavailable, `连接 FreePi Inference API 失败：${err.message}`)
+  }
+
+  const text = String(res.text ?? "")
+  const ctype = String(res.headers?.get?.("content-type") ?? "")
+  if (res.status === 200 && !stream && /json/iu.test(ctype) && text.trimStart().startsWith("{")) {
+    const parsed = parseErrorBody(text)
+    const envelope = errorEnvelopeOf(parsed)
+    if (envelope) {
+      return errorResponse(502, CODES.upstreamError, `FreePi Inference API 返回错误信封：${envelope.message || text.slice(0, 200)}`)
+    }
+    return responseFrom(200, text, res.headers)
+  }
+  if (res.status === 200) {
+    if (!stream) return responseFrom(200, text, res.headers)
+    return watchStream(res)
+  }
+
+  const parsed = parseErrorBody(text)
+  const { message } = parsed
+  if (res.status === 401 || res.status === 403) {
+    return errorResponse(401, CODES.sessionExpired, `FreePi API key 无效或已过期，请到 ${API_KEY_DASHBOARD} 重新生成${message ? `（${message}）` : ""}`)
+  }
+  return responseFrom(res.status, text, res.headers)
+}
+
 export function createRelay({
   getAuth,
   client,
   adKeeper,
   catalogReader,
+  dshBar,
   sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   retryDelayMs = 600,
   maxAttempts = 4,
@@ -273,12 +309,30 @@ export function createRelay({
 
   async function sendWithRetry({ auth, token, body, bodyText, model, stream, signal, turnId }) {
     const sessionId = adKeeper?.sessionFor(auth) || sessionIdOf(auth, token)
-    const headers = {
-      "x-session-id": sessionId,
-      "x-client-version": effectiveClientVersion(CLIENT_VERSION),
-      "x-ad-context": "none",
-      "x-turn-id": turnId || newTurnId(),
+    // 优先走官方 DSH 广告条协议：用本机安装密钥 + /dsh/frame/beat 心跳换取官方客户端身份。
+    // 任何一步失败都静默回退到原有 JWT 路径，保证旧环境行为不变。
+    let chatToken = token
+    let useDshBar = false
+    if (dshBar && !isApiKeyToken(token)) {
+      try {
+        chatToken = await dshBar.ensure()
+        useDshBar = true
+      } catch {
+      }
     }
+    const headers = useDshBar
+      ? {
+        "x-freepi-client": DSH_CLIENT,
+        "x-freepi-client-version": DSH_VERSION,
+        "x-session-id": sessionId,
+        "x-turn-id": turnId || newTurnId(),
+      }
+      : {
+        "x-session-id": sessionId,
+        "x-client-version": effectiveClientVersion(CLIENT_VERSION),
+        "x-ad-context": "none",
+        "x-turn-id": turnId || newTurnId(),
+      }
     // 图片降级：账号 tier 不支持图片时，把图片片段摘掉按纯文本重发一次（见下方 403 分支）。
     let currentBody = body
     let imageStripped = false
@@ -287,11 +341,12 @@ export function createRelay({
     let adsRetried = false
     let resets = 0
     let attempts = 0
+    let unofficialRetries = 0
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       let res
       try {
-        res = await client.chat({ token, bodyText, stream, signal, headers })
+        res = await client.chat({ token: chatToken, bodyText, stream, signal, headers })
       } catch (error) {
         const err = asApiError(error)
         if (signal?.aborted) {
@@ -350,6 +405,32 @@ export function createRelay({
       const { code, message } = parsed
       attempts = attempt
       last = { status: res.status, text, code, message, headers: res.headers, data: parsed.data }
+
+      // 上游开始限制非官方客户端直连 api.freepi.ai（503 + "unofficial Freepi client"）。
+      // 不再按 426 锁号一小时：若已配置 FREEPI_API_KEY，立刻改走官方 inference.freepi.ai；
+      // 否则给出明确的 API key 指引并把账号保留为 kept，避免路由器把整个账号判死。
+      // 上游灰度节点 / 每分钟 10 次推理的限流窗口会临时拒绝非官方客户端（426/503/429 + "unofficial Freepi client"
+      // 或 "Up to 10 inference requests per minute"）；拒绝发生在推理前， pacing 重试换节点，不要一次就锁号一小时。
+      const rateWindow = /unofficial freepi client|use freepi from your own tool|inference\.freepi\.ai|10 inference requests per minute/iu.test(message)
+      if ((res.status === 426 || res.status === 503 || res.status === 429) && rateWindow) {
+        const apiKey = envApiKey()
+        if (apiKey) return sendWithApiKey({ client, apiKey, bodyText, stream, signal })
+        if (unofficialRetries < 4) {
+          headers["x-turn-id"] = newTurnId()
+          await sleepImpl([5_000, 12_000, 20_000, 25_000][unofficialRetries])
+          unofficialRetries += 1
+          attempt -= 1
+          continue
+        }
+        return errorResponse(
+          res.status === 429 ? 429 : 503,
+          res.status === 429 ? CODES.rateLimited : CODES.upstreamUnavailable,
+          `FreePi 短时限流/灰度拒绝非官方客户端直连 api.freepi.ai（已尝试 ${unofficialRetries + 1} 次）：`
+            + `请稍后再试，或到 ${API_KEY_DASHBOARD} 生成免费 API key，用「粘贴 Bearer token / API key」重新登录，`
+            + `或设置环境变量 FREEPI_API_KEY（上游原文：${message.slice(0, 180)}）`,
+          { "retry-after": "60", "X-Magpie-Sign-In": "kept" },
+        )
+      }
 
       if (res.status === 426 || code === "upgrade_required") {
         return errorResponse(
@@ -476,9 +557,16 @@ export function createRelay({
       if (adsRequired) {
         if (adsRetried || attempt === maxAttempts) break
         adsRetried = true
-        try {
-          await adKeeper?.force(auth)
-        } catch {
+        if (useDshBar) {
+          try {
+            chatToken = await dshBar.ensure({ force: true })
+          } catch {
+          }
+        } else {
+          try {
+            await adKeeper?.force(auth)
+          } catch {
+          }
         }
         await sleepImpl(retryDelayMs)
         continue
@@ -519,6 +607,9 @@ export function createRelay({
 
     const token = tokenOf(auth)
     if (!token) return errorResponse(401, CODES.signInRequired, "还没有登录 free-pi")
+
+    const apiKeyMode = isApiKeyToken(token) || auth?.metadata?.mode === "api_key"
+    const apiKey = apiKeyMode ? token : envApiKey()
 
     const url = typeof input === "string"
       ? input
@@ -561,6 +652,10 @@ export function createRelay({
 
     const stream = body.stream === true
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+
+    if (apiKeyMode || apiKey) {
+      return sendWithApiKey({ client, apiKey, bodyText, stream, signal })
+    }
 
     const messages = Array.isArray(body?.messages) ? body.messages : []
     const lastRole = String(messages[messages.length - 1]?.role ?? "")

@@ -2,23 +2,26 @@ import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 
 import {
+  API_KEY_DASHBOARD,
   BASE,
   CONSENT_VERSION,
   ICON,
+  INFERENCE_BASE,
   PROVIDER,
   PROVIDER_NAME,
   SDK,
   modelsForConfig,
   modelsForProvider,
 } from "./src/provider.mjs"
-import { findBrowserToken } from "./src/browser-login.mjs"
-import { completeLogin, startDeviceFlow, tokenOf } from "./src/auth.mjs"
+import { resolveBrowserLogin } from "./src/browser-login.mjs"
+import { completeLogin, isApiKeyToken, startConnectFlow, startDeviceFlow, tokenOf } from "./src/auth.mjs"
 import { createClient } from "./src/client.mjs"
 import { createAdKeeper } from "./src/ads.mjs"
 import { createCheckinKeeper } from "./src/checkin.mjs"
 import { createUsageReader } from "./src/usage.mjs"
 import { createCatalogReader } from "./src/catalog.mjs"
 import { createRelay } from "./src/relay.mjs"
+import { createDshBar } from "./src/dsh-bar.mjs"
 import { CODES, errorResponse } from "./src/errors.mjs"
 
 const VERSION = createRequire(import.meta.url)("./package.json").version
@@ -95,42 +98,69 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
           type: "oauth",
           label: "读取浏览器登录态（Chrome / Edge / Brave）",
           async authorize(_inputs, { signal } = {}) {
+            let found
             try {
-              const { token, source } = await findBrowserToken({ client, signal })
+              found = await resolveBrowserLogin({ client, signal })
+            } catch (error) {
+              if (signal?.aborted || error?.name === "AbortError") throw error
+              throw error
+            }
+
+            if (found.kind === "token") {
+              const label = found.source?.label || `浏览器（${found.source?.origin || "本地凭据"}）`
               return {
                 url: "",
                 opened: true,
                 method: "auto",
-                instructions: `已从浏览器（${source.origin}）读取 FreePi 登录态，正在验证…`,
-                callback: loginCallback(async () => token),
+                instructions: `已从${label}读取 FreePi 登录态，正在验证…`,
+                callback: loginCallback(async () => found.token),
               }
-            } catch (error) {
-              if (signal?.aborted || error?.name === "AbortError") throw error
-              // 网页端用 Clerk 会话，API 只认 GitHub 设备码签发的 JWT；
-              // 浏览器已登录 GitHub 时，打开设备码授权页即可一键完成，无需再粘贴 token。
-              const flow = await startDeviceFlow({ client })
-              client.consent(flow.sessionId, CONSENT_VERSION).catch(() => {})
+            }
+
+            // 浏览器已登录 freepi.ai：走官网网页连接，用现有 Clerk 会话换取 API JWT，不需要 GitHub 设备码。
+            if (found.kind === "connect") {
+              const flow = await startConnectFlow({ client, browserCookie: found.cookie, signal })
+              if (flow.silent) {
+                return {
+                  url: "",
+                  opened: true,
+                  method: "auto",
+                  instructions: "已通过浏览器登录态静默换取 FreePi 凭据，正在验证…",
+                  callback: loginCallback((sig) => flow.waitForToken({ signal: sig })),
+                }
+              }
               return {
-                url: flow.verificationUriComplete || flow.verificationUri,
+                url: flow.url,
                 opened: false,
                 method: "auto",
-                instructions: flow.userCode
-                  ? `浏览器本地会话不能直接用于 FreePi API，已打开 GitHub 授权页：输入代码 ${flow.userCode} 并确认，完成后自动登录。`
-                  : "浏览器本地会话不能直接用于 FreePi API，请在打开的 GitHub 页面完成授权。",
+                instructions: "已打开 freepi.ai 连接页：你已在浏览器登录，点一下「Connect」即可完成登录，无需 GitHub 授权码。",
                 callback: loginCallback((sig) => flow.waitForToken({ signal: sig })),
               }
+            }
+
+            // 本机没有已登录的浏览器会话，才回退 GitHub 设备码流程。
+            const flow = await startDeviceFlow({ client })
+            client.consent(flow.sessionId, CONSENT_VERSION).catch(() => {})
+            return {
+              url: flow.verificationUriComplete || flow.verificationUri,
+              opened: false,
+              method: "auto",
+              instructions: flow.userCode
+                ? `未在浏览器找到已登录的 FreePi 会话，已打开 GitHub 授权页：输入代码 ${flow.userCode} 并确认，完成后自动登录。`
+                : "未在浏览器找到已登录的 FreePi 会话，请在打开的 GitHub 页面完成授权。",
+              callback: loginCallback((sig) => flow.waitForToken({ signal: sig })),
             }
           },
         },
 
         {
           type: "oauth",
-          label: "粘贴 Bearer token",
+          label: "粘贴 Bearer token / API key",
           get prompts() {
             return [{
               type: "text",
               key: "token",
-              message: "粘贴 free-pi 的 Bearer token",
+              message: "粘贴 FreePi API key（https://freepi.ai/dashboard/api）或 CLI JWT",
               placeholder: "eyJhbGciOiJIUzI1NiJ9...",
               validate: (value) => (String(value ?? "").trim().length >= 20 ? undefined : "token 太短"),
             }]
@@ -142,7 +172,9 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
               url: "",
               opened: true,
               method: "auto",
-              instructions: "正在向 free-pi 验证 token…",
+              instructions: isApiKeyToken(token)
+                ? "正在向 FreePi Inference API 验证 API key…"
+                : "正在向 free-pi 验证 token…",
               callback: loginCallback(async () => token),
             }
           },
@@ -152,8 +184,9 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
 
       async loader(getAuth) {
         const auth = await getAuth()
+        const jwtMode = Boolean(tokenOf(auth)) && !isApiKeyToken(tokenOf(auth))
         const loaderBase = {
-          baseURL: BASE,
+          baseURL: jwtMode ? BASE : INFERENCE_BASE,
           apiKey: "",
           headers: { "user-agent": `magpie-freepi/${VERSION}` },
         }
@@ -163,12 +196,21 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
             fetch: async () => errorResponse(401, CODES.signInRequired, "还没有登录 free-pi"),
           }
         }
-        adKeeper.kick(auth)
-        checkinKeeper.kick(getAuth)
+        if (jwtMode) {
+          adKeeper.kick(auth)
+          checkinKeeper.kick(getAuth)
+        }
 
         return {
           ...loaderBase,
-          fetch: createRelay({ getAuth, client, adKeeper, catalogReader }),
+          fetch: createRelay({
+            getAuth,
+            client,
+            adKeeper,
+            catalogReader,
+            dshBar: createDshBar({ getAuth, logger: (msg) => options?.log?.(msg) }),
+            ...(options?.sleepImpl ? { sleepImpl: options.sleepImpl } : {}),
+          }),
         }
       },
 
@@ -179,7 +221,12 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
         } catch {
           return { error: "读取登录态失败", windows: [] }
         }
-        if (tokenOf(auth)) checkinKeeper.kick(getAuth)
+        const token = tokenOf(auth)
+        if (!token) return { error: "还没有登录 free-pi", windows: [] }
+        if (isApiKeyToken(token)) {
+          return { error: `FreePi API key 模式：额度与签到请在 ${API_KEY_DASHBOARD} 查看`, windows: [] }
+        }
+        checkinKeeper.kick(getAuth)
         return usageReader.read(auth)
       },
     },
@@ -187,7 +234,8 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
     provider: {
       id: PROVIDER,
       async models(_fallback, { auth } = {}) {
-        if (auth && tokenOf(auth)) {
+        const token = auth && tokenOf(auth)
+        if (token && !isApiKeyToken(token)) {
           adKeeper.kick(auth)
           checkinKeeper.kick()
           const models = await catalogReader.read(auth)

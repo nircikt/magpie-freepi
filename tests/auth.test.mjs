@@ -8,6 +8,7 @@ import {
   jwtPayload,
   normalizeToken,
   sessionIdOf,
+  startConnectFlow,
   startDeviceFlow,
   tokenOf,
   uidOf,
@@ -165,6 +166,42 @@ test("设备码：access_denied 立刻失败，不再空转到过期", async () 
     () => flow.waitForToken({ sleepImpl: async () => {} }),
     (error) => error.code === "sign_in_required",
   )
+})
+
+test("connect 流程：有 __session Cookie 时静默批准并轮询到 API JWT", async () => {
+  const calls = []
+  const client = {
+    async connectStart() {
+      return {
+        status: 200,
+        data: {
+          session_id: "sess-connect",
+          poll_secret: "secret-connect",
+          token: "connect-token-43-chars-aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          confirm_code: "ABCD-1234",
+          connect_url: "https://freepi.ai/connect#t=connect-token-43-chars-aaaaaaaaaaaaaaaaaaaaaaaaaa",
+          expires_in: 1800,
+          interval: 1,
+        },
+      }
+    },
+    async connectApprove(opts) {
+      calls.push(["approve", opts])
+      return { status: 200, data: { ok: true } }
+    },
+    async connectPoll(sessionId, pollSecret) {
+      calls.push(["poll", sessionId, pollSecret])
+      return { status: 200, data: { token: TOKEN } }
+    },
+  }
+  const flow = await startConnectFlow({ client, browserCookie: "__session=clerk-jwt" })
+  assert.equal(flow.silent, true)
+  assert.ok(flow.url.endsWith("&from=dsh"))
+  assert.equal(calls[0][0], "approve")
+  assert.equal(calls[0][1].cookie, "__session=clerk-jwt")
+  const token = await flow.waitForToken({ sleepImpl: async () => {} })
+  assert.equal(token, TOKEN)
+  assert.equal(calls[1][0], "poll")
 })
 
 test("设备码：发起失败给出上游原文", async () => {
