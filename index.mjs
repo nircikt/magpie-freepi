@@ -39,9 +39,9 @@ export const FreePiPlugin = async (ctx = {}, options = {}) => {
         }
       }
   const adKeeper = createAdKeeper({ client, fetchImpl, logger })
-  const checkinKeeper = createCheckinKeeper({ client, logger })
-  const usageReader = createUsageReader({ client, adKeeper })
   const catalogReader = createCatalogReader({ client })
+  const checkinKeeper = createCheckinKeeper({ client, catalogReader, logger })
+  const usageReader = createUsageReader({ client, adKeeper })
   const complete = (token) => completeLogin(token, { client, adKeeper })
   const loginCallback = (loadToken) => async (_value, { signal } = {}) => {
     try {

@@ -9,8 +9,8 @@
 // 免费模型发一条最小请求，保证 streak 连续、回访奖励不被漏掉。
 //
 // 约束：
-// - 每个自然日（UTC，与 refill_at 对齐）最多成功签到一次；signedDate 落盘
-//   （magpie 配置目录 freepi-checkin.json），宿主冷启动跨请求也不重复签；
+// - 每个自然日（UTC，与 refill_at 对齐）每账号最多成功签到一次；signedDate 按 uid
+//   落盘（magpie 配置目录 freepi-checkin.json），宿主冷启动跨请求也不重复签；
 // - 失败按 intervalMs（默认 1 小时）重试，一天至多 ~24 次，不打扰正常对话；
 // - 与用户对话共用 globalThis 并发闸门：relay 有在途请求时本轮跳过（单并发账号不抢道）；
 // - 请求复用 relay 的头（x-session-id / x-client-version / x-ad-context / x-turn-id），
@@ -63,6 +63,7 @@ function todayUtc(now) {
 
 export function createCheckinKeeper({
   client,
+  catalogReader,
   logger,
   intervalMs = 60 * 60_000,
   firstDelayMs = 10_000,
@@ -81,13 +82,13 @@ export function createCheckinKeeper({
 
   let timer = null
   let firstTimer = null
-  let getAuth = null
-  // 按账号分桶：同 provider 多个账号各自要有自己的签到日（旧状态是单键，第二个账号永远跳过）。
+  // 多账号：每个 loader 闭包绑定一个账号的 getAuth，逐个签到，不再覆盖成"最后一个账号"。
+  const loaders = new Set()
   const signedByUid = new Map()
-  let uid = ""
+  const inflightByUid = new Map()
+  let lastUid = ""
   let lastFailure = ""
   let attempts = 0
-  let inFlight = null
 
   function signedDateOf(id) {
     const mine = signedByUid.get(id || "")
@@ -96,48 +97,52 @@ export function createCheckinKeeper({
     return id ? "" : loadSignedDate(stateDir, "")
   }
 
-  async function tick() {
-    if (!getAuth) return { skipped: "no-auth-loader" }
+  async function checkinModel(auth) {
+    if (!catalogReader) return CHECKIN_MODEL
+    try {
+      const models = await catalogReader.read(auth)
+      const firstFree = models && Object.values(models).find((m) => m?.free === true)
+      if (firstFree?.id) return firstFree.id
+    } catch {
+      // 目录拉取失败：用静态兜底模型
+    }
+    return CHECKIN_MODEL
+  }
+
+  async function tickOne(auth) {
     const day = todayUtc(now())
     if (!day) return { skipped: "no-date" }
-    // 跨实例/跨冷启动去重。uid 已知时先做廉价短路，未知（冷启动首轮）留给下面 getAuth 之后，
-    // 否则会拿别的账号的全局日期把本账号判成「已签到」。
-    if (uid && signedDateOf(uid) === day) return { skipped: "already-signed" }
-    if (inFlight) return inFlight
-    if (requestInFlight()) return { skipped: "busy" }
-
-    let auth
-    try {
-      auth = await getAuth()
-    } catch {
-      return { skipped: "auth-error" }
-    }
     const token = tokenOf(auth)
     if (!token) return { skipped: "not-signed-in" }
-    uid = uidOf(auth, token) || ""
+
+    const uid = uidOf(auth, token) || ""
+    const key = uid || token
+    lastUid = uid
     const diskDate = loadSignedDate(stateDir, uid)
-    if (diskDate) signedByUid.set(uid, diskDate)
-    if (signedDateOf(uid) === day) return { skipped: "already-signed" }
+    if (diskDate) signedByUid.set(key, diskDate)
+    if (signedDateOf(key) === day) return { skipped: "already-signed" }
+    if (inflightByUid.has(key)) return inflightByUid.get(key)
+    if (requestInFlight()) return { skipped: "busy" }
 
     attempts += 1
-    const bodyText = JSON.stringify({
-      model: CHECKIN_MODEL,
-      messages: [{ role: "user", content: "." }],
-      max_tokens: 1,
-    })
-
-    inFlight = (async () => {
+    const task = (async () => {
       // 检查与登记之间不留 await（单线程下原子），消除 getAuth 期间 relay 插入的竞态窗口。
       if (requestInFlight()) return { skipped: "busy" }
       enterRequest()
       try {
+        const model = await checkinModel(auth)
+        const bodyText = JSON.stringify({
+          model,
+          messages: [{ role: "user", content: "." }],
+          max_tokens: 1,
+        })
         const res = await client.chat({
           token,
           bodyText,
           stream: false,
           timeout: 30_000,
           headers: {
-            "x-session-id": sessionIdOf(auth),
+            "x-session-id": sessionIdOf(auth, token),
             "x-client-version": effectiveClientVersion(CLIENT_VERSION),
             "x-ad-context": "none",
             "x-turn-id": newTurnId(),
@@ -150,7 +155,7 @@ export function createCheckinKeeper({
           ? await res.text().catch(() => "")
           : ""
         if (res.status === 200 && (typeof res?.text !== "function" || isRealAnswer(text))) {
-          signedByUid.set(uid, day)
+          signedByUid.set(key, day)
           saveSignedDate(stateDir, uid, day)
           lastFailure = ""
           log(`每日签到完成（${day}，尝试 ${attempts} 次）`)
@@ -165,14 +170,31 @@ export function createCheckinKeeper({
         return { ok: false, error: lastFailure }
       } finally {
         exitRequest()
-        inFlight = null
+        inflightByUid.delete(key)
       }
     })()
-    return inFlight
+    inflightByUid.set(key, task)
+    return task
+  }
+
+  async function tick() {
+    if (loaders.size === 0) return { skipped: "no-auth-loader" }
+    const results = []
+    for (const loader of [...loaders]) {
+      let auth
+      try {
+        auth = await loader()
+      } catch {
+        results.push({ skipped: "auth-error" })
+        continue
+      }
+      results.push(await tickOne(auth))
+    }
+    return results.length === 1 ? results[0] : { results }
   }
 
   function kick(loader) {
-    if (typeof loader === "function") getAuth = loader
+    if (typeof loader === "function") loaders.add(loader)
     if (!timer) {
       timer = setInterval(() => {
         tick().catch(() => {})
@@ -182,7 +204,7 @@ export function createCheckinKeeper({
     // 每次 kick 都补一次短延迟试跑：models 钩子常先于 loader 调用，
     // 若首次 tick 时还没有 getAuth 会 skip；loader 的 kick 必须能重新安排，
     // 否则要等一整个 intervalMs 才签到。
-    if (signedDateOf(uid) !== todayUtc(now()) && !firstTimer) {
+    if (!firstTimer) {
       firstTimer = setTimeout(() => {
         firstTimer = null
         tick().catch(() => {})
@@ -194,6 +216,6 @@ export function createCheckinKeeper({
   return {
     kick,
     tick,
-    status: () => ({ signedDate: signedDateOf(uid), uid, accounts: Object.fromEntries(signedByUid), lastFailure, attempts }),
+    status: () => ({ signedDate: signedDateOf(lastUid), uid: lastUid, accounts: Object.fromEntries(signedByUid), lastFailure, attempts }),
   }
 }

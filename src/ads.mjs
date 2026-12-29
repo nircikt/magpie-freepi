@@ -1,5 +1,6 @@
 import { sessionIdOf, tokenOf } from "./auth.mjs"
 import { newTurnId } from "./ids.mjs"
+import { sharedMap } from "./state.mjs"
 
 const IMP_TIMEOUT_MS = 3_000
 const INLINE_EVERY = 5
@@ -42,7 +43,7 @@ function blankSlot() {
 export function createAdKeeper({ client, fetchImpl = globalThis.fetch, now = () => Date.now(), logger } = {}) {
   if (!client) throw new Error("createAdKeeper 需要 client")
 
-  const accounts = new Map()
+  const accounts = sharedMap("adsAccounts")
   function pruneAccounts() {
     if (accounts.size <= MAX_ACCOUNTS) return
     let victimToken = ""

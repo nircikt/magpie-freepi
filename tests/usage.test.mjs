@@ -1,7 +1,10 @@
-import test from "node:test"
+import test, { beforeEach } from "node:test"
 import assert from "node:assert/strict"
 
-import { buildUsage, toIso } from "../src/usage.mjs"
+import { buildUsage, createUsageReader, toIso } from "../src/usage.mjs"
+import { resetShared } from "../src/state.mjs"
+
+beforeEach(() => resetShared())
 
 const ME = {
   user_id: "uuid-1234",
@@ -138,4 +141,40 @@ test("visible_allowance=false 时今日额度只显示剩余（used 仍参与路
   assert.equal(quota.display, "3,000 积分")
   assert.equal(quota.used, 25)
   assert.equal(quota.limit, 4000)
+})
+
+test("/me 非 401 失败写负缓存，不再抛 ReferenceError，也不每次重打", async () => {
+  let calls = 0
+  let clock = 100_000
+  const client = {
+    async me() {
+      calls += 1
+      return { status: 503, text: '{"code":"upstream_busy"}', data: { code: "upstream_busy" } }
+    },
+  }
+  const reader = createUsageReader({ client, failTtlMs: 5_000, now: () => clock })
+  const first = await reader.read({ access: "tok-fail" })
+  assert.deepEqual(first.windows, [])
+  assert.match(first.error, /503/u)
+  assert.equal(calls, 1)
+
+  clock += 4_000
+  await reader.read({ access: "tok-fail" })
+  assert.equal(calls, 1, "负缓存内不重打 /me")
+
+  clock += 2_000
+  await reader.read({ access: "tok-fail" })
+  assert.equal(calls, 2, "负缓存到期后重试")
+})
+
+test("/me 403 保留凭据（signIn: kept），不标 expired", async () => {
+  const client = {
+    async me() {
+      return { status: 403, text: '{"code":"forbidden"}', data: { code: "forbidden" } }
+    },
+  }
+  const reader = createUsageReader({ client })
+  const result = await reader.read({ access: "tok-403" })
+  assert.equal(result.signIn, "kept")
+  assert.deepEqual(result.windows, [])
 })

@@ -159,3 +159,41 @@ test("getAuth 期间 relay 才插入在途：原子复查仍跳过（竞态窗�
   assert.equal(client.calls.length, 0)
   exitRequest()
 })
+
+test("多账号各自签到：后 kick 的 loader 不覆盖前一个账号", async () => {
+  const client = fakeClient()
+  const dir = tempDir()
+  const day = new Date(Date.UTC(2026, 11, 7))
+  const keeper = createCheckinKeeper({ client, logger: () => {}, now: () => day, stateDir: dir })
+  const tokenA = makeToken({ sub: "uuid-checkin-a" })
+  const tokenB = makeToken({ sub: "uuid-checkin-b" })
+  keeper.kick(async () => ({ access: tokenA, uid: "uuid-checkin-a" }))
+  keeper.kick(async () => ({ access: tokenB, uid: "uuid-checkin-b" }))
+
+  const first = await keeper.tick()
+  assert.equal(first.results.length, 2)
+  assert.ok(first.results.every((r) => r.ok === true))
+  assert.equal(client.calls.length, 2)
+  assert.deepEqual(new Set(client.calls.map((c) => c.token)), new Set([tokenA, tokenB]))
+  assert.equal(loadSignedDate(dir, "uuid-checkin-a"), "2026-12-07")
+  assert.equal(loadSignedDate(dir, "uuid-checkin-b"), "2026-12-07")
+
+  const second = await keeper.tick()
+  assert.ok(second.results.every((r) => r.skipped === "already-signed"))
+  assert.equal(client.calls.length, 2)
+})
+
+test("签到模型从目录首个免费模型动态选取，目录不可用回退 particle", async () => {
+  const client = fakeClient()
+  const catalogReader = { async read() { return { "hy4-flash": { id: "hy4-flash", free: true } } } }
+  const keeper = createCheckinKeeper({
+    client,
+    catalogReader,
+    logger: () => {},
+    now: () => new Date(Date.UTC(2026, 11, 7)),
+    stateDir: tempDir(),
+  })
+  keeper.kick(async () => AUTH)
+  await keeper.tick()
+  assert.equal(JSON.parse(client.calls[0].bodyText).model, "hy4-flash")
+})

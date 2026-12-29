@@ -20,6 +20,15 @@ export function resetShared() {
   globalThis[KEY] = { clientMin: "", clientLatest: "", inflight: 0 }
 }
 
+// 跨冷启动缓存：广告/额度/目录状态与版本协商、并发闸门一样放在 globalThis，
+// 宿主每请求重建插件实例时不会丢（launch banner 去重、5 轮 inline 节奏、负缓存都依赖它）。
+export function sharedMap(name) {
+  const s = shared()
+  if (!s.maps) s.maps = {}
+  if (!s.maps[name]) s.maps[name] = new Map()
+  return s.maps[name]
+}
+
 export function compareVersion(a, b) {
   const pa = String(a ?? "").split(".").map((n) => parseInt(n, 10) || 0)
   const pb = String(b ?? "").split(".").map((n) => parseInt(n, 10) || 0)
@@ -69,17 +78,21 @@ function checkinFile(dir) {
 function readCheckinState(dir) {
   try {
     const data = JSON.parse(fs.readFileSync(checkinFile(dir), "utf8"))
-    const accounts = data && typeof data.accounts === "object" && data.accounts ? data.accounts : {}
-    return { accounts, legacy: String(data?.signedDate || "") }
+    const hasAccounts = Boolean(data && typeof data.accounts === "object" && data.accounts)
+    const accounts = hasAccounts ? data.accounts : {}
+    return { accounts, legacy: String(data?.signedDate || ""), hasAccounts }
   } catch {
-    return { accounts: {}, legacy: "" }
+    return { accounts: {}, legacy: "", hasAccounts: false }
   }
 }
 
 export function loadSignedDate(dir, uid = "") {
-  const { accounts, legacy } = readCheckinState(dir)
+  const { accounts, legacy, hasAccounts } = readCheckinState(dir)
   const mine = uid ? String(accounts[uid] || "") : ""
-  return mine || legacy
+  if (mine) return mine
+  // 旧版单账号文件（没有 accounts 字段）或 uid 未知时才回退顶层 signedDate；
+  // 新版多账号文件里 A 的签到不能把 B 误判成已签到。
+  return !uid || !hasAccounts ? legacy : ""
 }
 
 export function saveSignedDate(dir, uid, date) {

@@ -1,21 +1,22 @@
 import { modelEntry } from "./provider.mjs"
 import { tokenOf } from "./auth.mjs"
 import { messageOfBody } from "./errors.mjs"
-import { noteClientVersion } from "./state.mjs"
+import { noteClientVersion, sharedMap } from "./state.mjs"
 
 const CATALOG_TTL_MS = 10 * 60_000
 const CATALOG_FAILURE_TTL_MS = 30_000
+const KNOWN_MODALITIES = ["text", "image", "audio", "video", "pdf"]
 
 function cleanName(value) {
   return String(value ?? "")
-    .replace(/\s*·\s*🔥?\s*Free Unlimited: limited time\s*$/iu, "")
+    .replace(/\s*·\s*[🔥]?\s*Free Unlimited: limited time\s*$/iu, "")
     .replace(/\s*·\s*daily limit(?:\s*·\s*~\d+(?:\.\d+)?x usage)?\s*$/iu, "")
     .replace(/\s*·\s*~\d+(?:\.\d+)?x usage\s*$/iu, "")
     .replace(/\s*·\s*unavailable\s*$/iu, "")
     .replace(/\s*🔥+$/u, "")
     .trim()
 }
-
+
 const PROTO_NAMES = new Set(["__proto__", "prototype", "constructor"])
 
 export function catalogName(model) {
@@ -26,6 +27,21 @@ export function catalogName(model) {
   return parts.filter(Boolean).join(" · ")
 }
 
+// 目录若带输入模态字段（input_modalities / modalities.input / capabilities.input），
+// 按目录动态补齐能力；缺失时保持 provider.mjs 的已验证 MODEL_INPUTS 兜底，不猜未证实能力。
+export function inputsFromCatalog(model) {
+  const raw = model?.input_modalities ?? model?.modalities?.input ?? model?.capabilities?.input
+  if (Array.isArray(raw)) {
+    const list = [...new Set(raw.map((v) => String(v ?? "").toLowerCase()).filter((v) => KNOWN_MODALITIES.includes(v)))]
+    return list.length ? list : undefined
+  }
+  if (raw && typeof raw === "object") {
+    const list = KNOWN_MODALITIES.filter((v) => raw[v] === true)
+    return list.length ? list : undefined
+  }
+  return undefined
+}
+
 export function entryFromCatalog(model, { defaultId } = {}) {
   const id = String(model?.id ?? "").trim()
   if (!id || model?.unavailable === true) return null
@@ -34,6 +50,7 @@ export function entryFromCatalog(model, { defaultId } = {}) {
   const usage = model?.usage_x === null || model?.usage_x === undefined
     ? ""
     : String(model.usage_x).trim()
+  const inputs = inputsFromCatalog(model)
 
   return modelEntry({
     id,
@@ -41,6 +58,7 @@ export function entryFromCatalog(model, { defaultId } = {}) {
     free,
     rate: free || !usage ? undefined : `x${usage}`,
     default: id === defaultId,
+    ...(inputs ? { inputs } : {}),
   })
 }
 
@@ -59,9 +77,9 @@ export function modelsFromCatalog(catalog, { defaultId } = {}) {
 export function createCatalogReader({ client, ttlMs = CATALOG_TTL_MS, failureTtlMs = CATALOG_FAILURE_TTL_MS, now = () => Date.now() } = {}) {
   if (!client) throw new Error("createCatalogReader 需要 client")
 
-  const cache = new Map()
-  const inflight = new Map()
-  const failures = new Map()
+  const cache = sharedMap("catalogCache")
+  const inflight = sharedMap("catalogInflight")
+  const failures = sharedMap("catalogFailures")
   const MAX_ENTRIES = 64
 
   function prune() {
@@ -98,11 +116,11 @@ export function createCatalogReader({ client, ttlMs = CATALOG_TTL_MS, failureTtl
       const catalog = await fetchCatalog(token)
       const models = modelsFromCatalog(catalog, { defaultId })
       if (Object.keys(models).length === 0) {
-      // R19-B8：空目录也要写失败 TTL；旧写法不写 failures，负缓存形同不存在（实测 3 读 3 次上游）。
-      failures.set(key, { at: now(), message: "empty catalog" })
-      prune()
-      return cache.get(key)?.models ?? null
-    }
+        // R19-B8：空目录也要写失败 TTL；旧写法不写 failures，负缓存形同不存在（实测 3 读 3 次上游）。
+        failures.set(key, { at: now(), message: "empty catalog" })
+        prune()
+        return cache.get(key)?.models ?? null
+      }
       cache.set(key, { at: now(), models })
       failures.delete(key)
       prune()

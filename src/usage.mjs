@@ -1,6 +1,7 @@
 import { ME_TTL_MS } from "./provider.mjs"
 import { ApiError, CODES, detailOf, upstreamFailure } from "./errors.mjs"
 import { tokenOf } from "./auth.mjs"
+import { sharedMap } from "./state.mjs"
 
 function finite(value) {
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined
@@ -120,11 +121,11 @@ export function buildUsage({ auth, me } = {}) {
   }
 }
 
-export function createUsageReader({ client, adKeeper, ttlMs = ME_TTL_MS, now = () => Date.now() } = {}) {
+export function createUsageReader({ client, adKeeper, ttlMs = ME_TTL_MS, failTtlMs = 5_000, now = () => Date.now() } = {}) {
   if (!client) throw new Error("createUsageReader 需要 client")
 
-  const cache = new Map()
-  const inflight = new Map()
+  const cache = sharedMap("usageCache")
+  const inflight = sharedMap("usageInflight")
   const MAX_ENTRIES = 64
 
   function prune() {

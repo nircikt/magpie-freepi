@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.13 — 2026-12-29
+
+- 修复额度卡片崩溃：`/me` 返回 403/5xx 等非 401 错误时，失败缓存分支引用未定义的 `failTtlMs` 抛 `ReferenceError`，导致 `usage()` 钩子异常、负缓存从不生效。现补 `failTtlMs = 5_000` 默认参数并覆盖失败路径测试。
+- 修复请求体归一化被绕过：无 `freepi/` 前缀（Magpie 常规调用）时 `bodyText` 仍取原始文本，`developer → system`、`max_completion_tokens → max_tokens`、`reasoning_content → reasoning` 全被跳过。现始终发送归一化后的 body，并补无前缀接线测试。
+- 修复多账号每日签到：原 `getAuth`/`uid`/`inFlight` 为单值，只覆盖最后一个账号；同时顶层 `signedDate` 旧格式回退会让 A 账号签到把 B 账号误判成已签到。现按账号分桶加载器与 inflight，并只在旧版无 `accounts` 文件或 uid 未知时回退顶层日期。
+- 签到模型改为从动态目录取首个 `free: true` 模型（失败回退 `particle`），不再写死模型 ID。
+- 广告、额度、目录缓存迁入 `globalThis` 共享态，宿主冷启动重建插件实例时不丢（launch banner 去重、5 轮 inline 节奏、负缓存稳定）。
+- 目录若带输入模态字段（`input_modalities` / `modalities.input` / `capabilities.input`）动态补齐能力，缺失时沿用已验证 `MODEL_INPUTS` 表。
+- 收窄 `account_review` 判据：仅认业务码或明确「account is under review」文案，普通 429 的 `contact support` 不再被误判成一天冷却。
+- 同步 `docs/protocol.md` / `AGENTS.md` 的协议与测试数说明，规范源码行尾；测试 94 → 102，全部通过。
+
 ## 0.2.12 — 2026-12-16
 
 - 修复设备码登录被误判为终局错误：上游在授权完成前回 `200 {"status":"pending"}`，旧实现立刻抛「成功但没有 token」，授权稍慢就永远登不上。现在在设备码有效期内继续轮询。

@@ -193,3 +193,19 @@ test("拉目录时吸收 min/latest 供版本协商", async () => {
   assert.equal(shared().clientLatest, "0.6.35")
   resetShared()
 })
+
+test("目录带输入模态字段时动态补齐能力，缺失时沿用已验证表", () => {
+  const models = modelsFromCatalog({
+    models: [
+      { id: "new-vision-model", display_name: "New Vision", input_modalities: ["text", "image"] },
+      { id: "new-bool-model", display_name: "New Bool", capabilities: { input: { text: true, audio: true } } },
+      { id: "particle", display_name: "Particle", free: true },
+    ],
+  })
+  assert.deepEqual(models["new-vision-model"].modalities.input, ["text", "image"])
+  assert.equal(models["new-vision-model"].capabilities.input.image, true)
+  assert.equal(models["new-vision-model"].attachment, true)
+  assert.deepEqual(models["new-bool-model"].modalities.input, ["text", "audio"])
+  assert.equal(models["new-bool-model"].capabilities.input.audio, true)
+  assert.deepEqual(models.particle.modalities.input, ["text"])
+})

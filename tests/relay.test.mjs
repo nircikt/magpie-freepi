@@ -95,6 +95,36 @@ test("relay 把归一后的请求体发给上游", async () => {
   assert.equal(sent.messages[0].role, "system")
 })
 
+test("relay 无模型前缀时也发送归一后的请求体", async () => {
+  const client = clientFrom([json({ choices: [] })])
+  const { fetch: relay } = relayFor(client)
+  await relay(CHAT_URL, chatInit({
+    model: "particle",
+    max_completion_tokens: 64,
+    messages: [{ role: "developer", content: "be precise" }],
+  }))
+  const sent = JSON.parse(client.chatCalls[0].bodyText)
+  assert.equal(sent.model, "particle")
+  assert.equal(sent.max_tokens, 64)
+  assert.equal("max_completion_tokens" in sent, false)
+  assert.equal(sent.messages[0].role, "system")
+})
+
+test("account_review 只认业务码/明确文案，普通 429 的 contact support 不误判一天冷却", async () => {
+  const client = clientFrom([json({ code: "rate_limited", message: "please contact support if this persists" }, 429)])
+  const { fetch: relay } = relayFor(client)
+  const res = await relay(CHAT_URL, chatInit({ model: "particle", messages: [{ role: "user", content: "hi" }] }))
+  assert.equal(res.status, 429)
+  assert.notEqual(res.headers.get("retry-after"), "3600")
+  assert.equal(res.headers.get("X-Magpie-Sign-In"), null)
+
+  const reviewClient = clientFrom([json({ code: "account_review", message: "under review" }, 429)])
+  const review = await relayFor(reviewClient).fetch(CHAT_URL, chatInit({ model: "particle", messages: [{ role: "user", content: "hi" }] }))
+  assert.equal(review.status, 429)
+  assert.equal(review.headers.get("retry-after"), "3600")
+  assert.equal(review.headers.get("X-Magpie-Sign-In"), "kept")
+})
+
 test("/models 由插件自己回答，不打上游", async () => {
   const client = clientFrom([json({ nope: true }, 500)])
   const { fetch: relay } = relayFor(client)

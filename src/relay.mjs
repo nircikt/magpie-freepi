@@ -381,7 +381,7 @@ export function createRelay({
       // 都会被当成账号被审核 → 429 + retry-after 3600，把一次可恢复的抖动写成一天不可用。
       // 只有 403/429 这种带业务码的终局响应才算账号状态问题，其余按原状态透传。
       const reviewStatus = res.status === 403 || res.status === 429
-      if ((code === "account_review" || /account is under review|contact support/iu.test(message)) && reviewStatus) {
+      if ((code === "account_review" || /account is under review/iu.test(message)) && reviewStatus) {
         // 上游风控终局：账号被审核，重登/重试都过不去。明说「额度不足」触发路由器的 brokeWords，
         // 避免被当 rate-limited 反复重试；signIn 保持 kept（凭据没坏，是账号状态问题）。
         return errorResponse(
@@ -555,7 +555,9 @@ export function createRelay({
     if (!model) return errorResponse(400, CODES.invalidRequest, "请求里没有 model")
     if (rawModel !== model) body.model = model
     body = normalizeChatBody(body)
-    const bodyText = rawModel === model ? text : JSON.stringify(body)
+    // 必须发送归一化后的 body：无 freepi/ 前缀时 (rawModel === model) 直接发原始 text
+    // 会绕过 developer→system / max_completion_tokens→max_tokens 等修正。
+    const bodyText = JSON.stringify(body)
 
     const stream = body.stream === true
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)

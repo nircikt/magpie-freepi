@@ -6,7 +6,7 @@
 ## 命令
 
 ```bash
-npm test          # 91 个单元测试
+npm test          # 102 个单元测试
 npm run check     # 入口唯一函数 / 模型能力布尔值 / 无本机路径
 npm run probe     # 真机探测（花少量额度）
 # FREEPI_TOKEN=... node scripts/probe-live.mjs
@@ -44,9 +44,10 @@ npm run probe     # 真机探测（花少量额度）
 7. **版本协商**：`src/state.mjs` 的 globalThis 共享态记 `/client-version` 的 min/latest；
    relay/checkin 发 `x-client-version = max(CLIENT_VERSION, min)`。不要硬编码低于 min。
 8. **POST 不重试**：relay 对连接层错误不重试；直接 503 交宿主，重发会撞单并发。
-9. **签到落盘 + 并发闸门**：`signedDate` 写 magpie 配置目录 `freepi-checkin.json`（跨冷启动去重）；
-   relay 与 checkin 共用 globalThis inflight，relay 在途时签到跳过。测试用 `stateDir` 隔离磁盘。
-10. **图片 403 → 429（retry-after 1）**：账号 tier 不支持图片时账号级短 rest，不整账号 backoff、不搁置模型。
+9. **签到落盘 + 并发闸门**：`signedDate` 按 uid 写 magpie 配置目录 `freepi-checkin.json`（跨冷启动去重，多账号互不覆盖）；relay 与 checkin 共用 globalThis inflight，relay 在途时签到跳过。签到模型取目录首个 `free: true`，目录不可用回退 `particle`。测试用 `stateDir` 隔离磁盘。
+10. **图片 403 → 请求级 400**：账号 tier 不支持图片时先摘掉图片片段重发一次，仍失败按 400 返回；不整账号 backoff、不搁置模型。
+11. **共享态跨冷启动**：广告账号态、额度缓存/负缓存、目录缓存/负缓存均经 `state.mjs` 的 `sharedMap` 放 globalThis；宿主每次请求重建插件实例时不丢 launch banner 去重与 5 轮 inline 节奏。
+12. **归一化必发**：`relay.mjs` 始终发送 `JSON.stringify(normalizeChatBody(body))`，无 `freepi/` 前缀的常规调用也不能回退到原始 text。
 
 ## 文件
 

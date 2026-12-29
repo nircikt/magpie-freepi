@@ -5,7 +5,7 @@ Hardened nircikt build of the FreePi provider plugin for magpie. Provider: `free
 Authoritative install (pinned to this release):
 
 ```powershell
-magpie plugin add github:nircikt/magpie-freepi#v0.2.12
+magpie plugin add github:nircikt/magpie-freepi#v0.2.13
 magpie provider on freepi
 ```
 
@@ -17,7 +17,7 @@ Each account allows one concurrent request. The plugin keeps the free tier alive
 
 MCP tools: none.
 
-Development: `node scripts/check.mjs && node --test tests/*.test.mjs` (91 tests). Live probe: `FREEPI_TOKEN=... node scripts/probe-live.mjs`. Protocol and implementation details: [docs/protocol.md](docs/protocol.md).
+Development: `node scripts/check.mjs && node --test tests/*.test.mjs` (102 tests). Live probe: `FREEPI_TOKEN=... node scripts/probe-live.mjs`. Protocol and implementation details: [docs/protocol.md](docs/protocol.md).
 
 ## Changelog
 

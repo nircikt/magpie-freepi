@@ -55,6 +55,14 @@ export const MODEL_INPUTS = Object.freeze({
   "mimo-v2.6-flash": ["text", "image", "audio", "video"],
 })
 
+const KNOWN_INPUTS = new Set(["text", "image", "audio", "video", "pdf"])
+
+function normalizeInputs(value) {
+  if (!Array.isArray(value)) return ["text"]
+  const list = [...new Set(value.map((v) => String(v ?? "").toLowerCase()).filter((v) => KNOWN_INPUTS.has(v)))]
+  return list.includes("text") ? list : ["text", ...list]
+}
+
 export const MODEL_DEFS = Object.freeze([
   { id: "particle", name: "Particle-1", free: true, default: true },
   { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", free: true },
@@ -93,7 +101,7 @@ export const MODEL_DEFS = Object.freeze([
 ])
 
 export function modelEntry(def) {
-  const inputs = MODEL_INPUTS[def.id] ?? ["text"]
+  const inputs = def.inputs ? normalizeInputs(def.inputs) : (MODEL_INPUTS[def.id] ?? ["text"])
   const flags = {
     text: inputs.includes("text"),
     image: inputs.includes("image"),

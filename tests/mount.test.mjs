@@ -1,9 +1,12 @@
-import test from "node:test"
+import test, { beforeEach } from "node:test"
 import assert from "node:assert/strict"
 
 import * as pluginModule from "../index.mjs"
 import { MODEL_DEFS } from "../src/provider.mjs"
+import { resetShared } from "../src/state.mjs"
 import { json, makeToken, sse } from "./helpers.mjs"
+
+beforeEach(() => resetShared())
 
 const TOKEN = makeToken({ sub: "uuid-mount" })
 

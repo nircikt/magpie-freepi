@@ -1,6 +1,6 @@
 # free-pi 协议事实
 
-来源：2026-11-12 起对 api.freepi.ai 与 free-pi-cli 0.6.23 的实测与逆向。
+来源：2026-11-12 起对 api.freepi.ai 与 free-pi-cli 0.6.28 的实测与逆向。
 
 ## 通道形状
 
@@ -24,12 +24,12 @@ POST /session/reset        → 释放卡住的并发会话
 POST /v1/chat/completions  → OpenAI 兼容对话（流式/非流式）
 ```
 
-- 请求头按 free-pi-cli 0.6.23：`/ads/next` 带 `x-client-version` / `x-client-os` /
+- 请求头按 free-pi-cli 0.6.28：`/ads/next` 带 `x-client-version` / `x-client-os` /
   `x-client-arch` / `x-client-timezone` / `x-client-locale`；chat 的 provider 头
   由 relay 统一加：`x-session-id` / `x-client-version` / `x-ad-context: none` /
   `x-turn-id`；`/me`、`/auth`、`/session/reset` 只带必要的 authorization。
-- 官方客户端版本：上游 2026-11-18 要求最低 0.6.21，插件用 npm 最新 0.6.23。
-  升级时先改 `CLIENT_VERSION`，再重新跑 `scripts/probe-live.mjs`。
+- 客户端版本：插件基线 `0.6.28`，发头取 `max(基线, /client-version 的 min)`，
+  上游抬 min 时自动向上协商、不冒充 latest。
 
 ## 登录
 
@@ -51,14 +51,15 @@ POST /v1/chat/completions  → OpenAI 兼容对话（流式/非流式）
   CLI 只展示，不领取。
 - 实测：免费模型（`particle` 等 Free Unlimited）请求不扣积分（`remaining_credits_today`
   不变，仅 `request_count_today` +1）。
-- 插件实现：`src/checkin.mjs` 每天（UTC，与 `refill_at` 对齐）用 `particle` 发一条
-  `max_tokens: 1` 的最小请求保活签到；同一天成功一次即止，失败每小时重试；
+- 插件实现：`src/checkin.mjs` 每天（UTC，与 `refill_at` 对齐）用目录首个 `free: true`
+  模型（目录不可用回退 `particle`）发一条 `max_tokens: 1` 的最小请求保活签到；
+  同一账号同一天成功一次即止，失败每小时重试；按 uid 落盘去重，多账号互不覆盖；
   请求头与 relay 相同（`x-session-id` / `x-client-version` / `x-ad-context: none` / `x-turn-id`）。
 - consent 与设备码登录：见「登录」一节。
 
 ## 广告保活
 
-free-pi-cli 0.6.23 的真实行为（pi-ads）：
+free-pi-cli 0.6.28 的真实行为（pi-ads）：
 
 - session start → 取一条 launch banner 并上报 impression。
 - 启动后的第一条用户消息复用 launch banner（60 分钟内、同一 token），不重复取。
@@ -84,18 +85,19 @@ free-pi-cli 0.6.23 的真实行为（pi-ads）：
   section?, note?, unavailable?, stats_id? }], fusion, experiments }
 ```
 
-- 这是 free-pi-cli 0.6.23 真正用的目录，不是 freepi.ai/models 的网页表。
+- 这是 free-pi-cli 0.6.28 真正用的目录，不是 freepi.ai/models 的网页表。
 - CLI 的默认是 `models[0]`（第一条非 defense）；目录顺序变了也跟着变。
 - `unavailable: true` 的模型不列，免得用户选中必报错。
 - 目录一天变不了几次。缓存 10 分钟；失败后 30 秒内直接回兜底。
-- 静态兜底 `MODEL_DEFS` 与 2026-11-22 的可用模型一致（28 个）。
-  `free=true` 只给 Free Unlimited 的 4 个；`rate` 是官方 `usage_x`。
-- provider 配置固定：上下文 200,000、输出 32,768、reasoning=true。
+- 静态兜底 `MODEL_DEFS` 与 2026-12-11 的可用模型一致（32 个）。
+  `free=true` 只给目录里 `free: true` 的模型；`rate` 是官方 `usage_x`。
+- 上下文按 CLI 分模型窗口（420K / 262K / 185K / 195K / 200K，基线 262,144），输出 32,768、reasoning=true。
   工具由 agent 统一提供，cost 全 0（真正的成本是 credits）。
 - input 模态不照抄 CLI 的 `["text"]`：CLI 的 agent 走单独的 vision 工具，
   把模型请求固定成 text；magpie 直接透传图片，所以按实测/站点详情页标：
   `deepseek-v4.1-flash` / `glm-5.3-flash` / `kimi-k3.1-pro` / `mimo-v2.6-flash`
-  支持图片。
+  支持图片。动态目录若带输入模态字段（`input_modalities` / `modalities.input` /
+  `capabilities.input`）则按目录补齐，缺失时沿用上述已验证表。
 - `display_name` 可能带 `· Free Unlimited: limited time`、`· ~Nx usage`、
   `· unavailable` 等后缀。插件清掉后缀，再把 `section` / `note` 拼回名字。
 - 目录缓存过期后先返回旧表，后台刷新；刷新失败仍用旧表。
@@ -104,7 +106,7 @@ free-pi-cli 0.6.23 的真实行为（pi-ads）：
 
 - 200+SSE 逐块透传（旁路空闲看门狗，不缓冲不改写），空闲超 120s 中断；200+非 SSE 解 body 归一业务码（A1）。
 - POST /chat/completions 连接层错误不重试，直接 503 交宿主。
-- 403 `image input is not available` → 429（retry-after 1），账号级短 rest，不整账号 backoff。
+- 403 `image input is not available` → 摘掉图片片段重发一次；仍失败按请求级 400 `invalid_request`，不整账号 backoff、不搁置模型。
 - 透传上游错误时删 content-encoding/content-length（body 已解码）。
 - 409 `concurrent_session` → `/session/reset` 后重试。
 - 429 `concurrent` → 短退避重试。`retry-after` 超过 2 秒就直接回 429，
@@ -112,7 +114,9 @@ free-pi-cli 0.6.23 的真实行为（pi-ads）：
 - 402/403 `ads_required` → 同步补看广告后重试，只补一次。
 - 401 → 回 `session_expired`，让 magpie 标记这个账号。
 - 403 且 code 是 `model_requires_credits` / `premium_allowance` / `reward_required`
-  → 账号级可重试，映射成 429，换一个账号就能跑。
+  → 403 + `X-Magpie-Sign-In: kept`（模型级终局，只搁置该模型，不误当限流）。
+- 403/429 且 `code === "account_review"` 或明确 `account is under review` →
+  429 + `retry-after: 3600` + `kept`；普通 429 文案里的 `contact support` 不触发一天冷却。
 - 402 且不是 `ads_required` → 免费额度用尽，映射成 429。
 - 426 / `upgrade_required` → 503，提示更新插件版本。
 - 其它错误按上游原文透传，保留厂商 message 与状态码。
@@ -129,7 +133,9 @@ free-pi-cli 0.6.23 的真实行为（pi-ads）：
   `remaining_usd_today`+`cap_usd_today`（USD 钱包）、`visible_allowance`。额度缓存 60 秒，同 token 并发合并。
 - 新钱包窗口只给 `balance` 不参与路由排序；`visible_allowance:false` 时今日额度只显示剩余（used 仍参与路由）。
 - 客户端版本协商：`/client-version` 的 `min/latest` 记入 globalThis；发头取 `max(基线, min)`。
-- 签到 `signedDate` 落盘 magpie 配置目录 `freepi-checkin.json`；relay 与 checkin 共用 inflight 闸门。
+- 签到 `signedDate` 按 uid 落盘 magpie 配置目录 `freepi-checkin.json`（旧版无 `accounts` 字段才回退顶层日期）；relay 与 checkin 共用 inflight 闸门。
+- 广告账号态、额度缓存（成功 60s / 失败 5s）、目录缓存（成功 10min / 失败 30s）均经 `state.mjs` 的 `sharedMap` 放 globalThis，宿主冷启动重建实例不丢。
+- 请求体归一化在 `relay.mjs` 入口一次完成，始终序列化发送归一化后的 body（包括无 `freepi/` 前缀的常规调用）。
 - `/me` 的 `user_id` 是 UUID；`handle` 是显示名。
 
 ## 宿主契约（插件侧）

@@ -1,8 +1,11 @@
-import test from "node:test"
+import test, { beforeEach } from "node:test"
 import assert from "node:assert/strict"
 
 import { createAdKeeper, fireGravityImpression } from "../src/ads.mjs"
+import { resetShared } from "../src/state.mjs"
 import { makeToken } from "./helpers.mjs"
+
+beforeEach(() => resetShared())
 
 const AUTH_A = { access: makeToken({ sub: "225b3da0-1111-4c8b-8c6f-7bb276db403b" }) }
 const AUTH_B = { access: makeToken({ sub: "718e4c8b-2222-4c8b-8c6f-000000000000" }) }
@@ -193,4 +196,17 @@ test("fireGravityImpression 只认 gravity + trygravity 的 https 地址", async
   assert.equal(await fireGravityImpression(stubFetch, { source: "gravity", imp_url: "https://server.trygravity.ai/x" }), true)
   assert.equal(await fireGravityImpression(stubFetch, { source: "gravity", imp_url: "https://api.trygravity.com/x" }), true)
   assert.equal(fetched.length, 2)
+})
+
+test("宿主冷启动重建实例时广告账号态仍共享（不重复 launch banner）", async () => {
+  const first = setup()
+  first.keeper.kick(AUTH_A)
+  await settle(first.keeper, AUTH_A)
+  assert.ok(first.calls.length > 0)
+
+  // resetShared 模拟宿主真正重启；不 reset 则模拟每次请求重建插件实例
+  const second = setup()
+  second.keeper.kick(AUTH_A)
+  await settle(second.keeper, AUTH_A)
+  assert.equal(second.calls.length, 0, "同一 token 的 launch banner 已上报，冷启动重建实例不重取")
 })
