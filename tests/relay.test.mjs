@@ -346,11 +346,35 @@ test("网络错误 → 503（可重试），超时 → 504", async () => {
   assert.equal((await slow.json()).error.code, "upstream_timeout")
 })
 
-test("POST 连接层错误不重试（首请求可能已在上游跑，重发会撞单并发）", async () => {
+test("连接层 ECONNRESET：sessionReset 清会话后重试，第二次成功即返回 200", async () => {
+  const answer = { id: "chatcmpl-x", choices: [{ message: { role: "assistant", content: "OK" } }] }
+  const client = clientFrom([
+    () => Promise.reject(new Error("ECONNRESET")),
+    () => json(answer, 200),
+  ])
+  const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), answer)
+  assert.equal(client.chatCalls.length, 2)
+  assert.equal(client.resetCalls.length, 1, "重试前清掉可能被半开请求占住的会话")
+})
+
+test("连接层错误重试次数有上限：最多补 2 次（共 3 次），用尽后 503 并说明已重试", async () => {
   const client = clientFrom([() => Promise.reject(new Error("ECONNRESET"))])
   const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "particle", messages: [] }))
   assert.equal(response.status, 503)
-  assert.equal(client.chatCalls.length, 1, "POST 只发一次")
+  assert.equal(client.chatCalls.length, 3, "首请求 + 2 次重试")
+  assert.equal(client.resetCalls.length, 2)
+  const body = await response.json()
+  assert.equal(body.error.code, "upstream_unavailable")
+  assert.match(body.error.message, /已重试 2 次/u)
+})
+
+test("超时（504）不进入连接层重试：只发一次", async () => {
+  const client = clientFrom([() => Promise.reject(Object.assign(new Error("timeout"), { name: "TimeoutError" }))])
+  const response = await relayFor(client).fetch(CHAT_URL, chatInit({ model: "particle", messages: [] }))
+  assert.equal(response.status, 504)
+  assert.equal(client.chatCalls.length, 1)
 })
 
 test("stream 请求收到 200+JSON 错误信封：归一为错误，不当流透传（A1）", async () => {

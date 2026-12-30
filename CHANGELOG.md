@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.17 — 2026-12-30
+
+- **连接层瞬时断连（ECONNRESET）有限重试**：macOS/Windows 上实测 `api.freepi.ai` 会在 30–60 秒窗口内对建连阶段直接 RST（2026-12-30 12:16:36–12:17:05 四连 503 `ECONNRESET … closed the connection before it answered`，每次 5–10 秒后失败，12:19 自愈）。旧实现「POST 连接层错误一律不重试」把瞬时抖动放大成整轮失败。现 `relay.mjs` 在 fetch 直接抛错（没收到任何 HTTP 响应）时：先 `sessionReset` 清掉可能被半开请求占住的账号会话，再按 800ms / 2000ms 退避最多补 2 次；超时（504）与已收到 HTTP 响应的路径不受影响，重试用尽仍回 503 并标注「已重试 N 次」。API key 走 Inference API 的路径同样加这 2 次连接重试（无需 sessionReset）。
+- 新增 3 条回归测试（连接错误第二次成功、重试上限与 sessionReset 次数、超时 504 不重试），测试 135 → 137，全部通过。
+
 ## 0.2.16 — 2026-12-30
 
 - **DSH 心跳器跨冷启动共享**：`createDshBar` 不再放在 `loader()` 里按请求重建；claim/beat 状态与心跳定时器按 token 存进 globalThis 注册表（`__freepiDshRegistryV1`），每个账号只 claim 一次 + 一条心跳（60s 就绪缓存、30s 失败负缓存、inflight 合并）。`index.mjs` 传入 `options.fetch` 的 `fetchImpl`（测试可拦截）；心跳遇 401/`unknown_install` 自动重新 claim；`resetDshBars()` 清定时器（重复请求不再累积 3s beat 循环）。

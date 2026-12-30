@@ -78,6 +78,10 @@ npm run probe     # 真机探测（花少量额度）
 22. **浏览器登录只扫一遍 LevelDB**：`scanBrowserStorage` 一次产出 pairs，token / API key / Clerk 信号复用；mtime 截止 90 天（匹配 JWT 有效期）。
 23. **`error.type` 按状态码分类**（401 authentication_error / 429 rate_limit_error / 400·403·404·409·499·501 invalid_request_error / 其余 upstream_error）；`user-agent: magpie-freepi/<版本>` 统一由 `client.mjs` 添加。
 
+## 0.2.17 新增约束（连接层重试，不要改坏）
+
+24. **连接层失败才重试，已收到 HTTP 响应绝不重试**：`relay.mjs` 的 `sendWithRetry` 在 `client.chat` 直接抛错（没收到任何响应头：ECONNRESET / ECONNREFUSED 等建连阶段断连）时，`sessionReset` 后按 `NET_RETRY_WAIT_MS = [800, 2000]` 最多补 2 次（`netRetries` 独立计数，不吃 `maxAttempts` 的其它语义）；超时（504）不重试。`sendWithApiKey` 同款 2 次退避重试、不做 sessionReset。
+
 ## 文件
 
 | 文件 | 管什么 |
@@ -124,7 +128,7 @@ npm run probe     # 真机探测（花少量额度）
 
 ## 本机现状
 
-- 安装方式：`magpie plugin add github:nircikt/magpie-freepi#v0.2.16`（GitHub Release 安装；旧的 path 安装 `D:\DSH NEXT\...` 已过时）。
+- 安装方式：`magpie plugin add github:nircikt/magpie-freepi#v0.2.17`（GitHub Release 安装；旧的 path 安装 `D:\DSH NEXT\...` 已过时）。
 - provider id：`freepi`；模型前缀：`freepi/<model>`。
 - 已用本机 token 登录，卡片账号 `999AAAXXX`；旧 `freepi-proxy/accounts.json` 已删除。
 - 与 Python 反代同时跑同一个 token 会互相抢并发；调试时只留一个。

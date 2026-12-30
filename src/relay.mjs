@@ -8,8 +8,12 @@ import { DSH_CLIENT, DSH_VERSION } from "./dsh-bar.mjs"
 const MODELS_PATH = /\/models\/?$/u
 const CHAT_PATH = /\/chat\/completions\/?$/u
 const MAX_RETRY_WAIT_MS = 2_000
-// POST /chat/completions 绝不因连接层错误重试：首请求可能已在上游跑，
-// 重发会撞单并发 concurrent_session（免费模型虽无双计费，但会自撞）。
+// 连接层失败（fetch 直接抛错：ECONNRESET / ECONNREFUSED / socket hang up 等）时的有限重试。
+// 实测 2026-12-30 12:16:36–12:17:05 api.freepi.ai 建连阶段连续 RST（4 次请求各 5–10s 后
+// ECONNRESET），12:19 自愈 —— 站点侧 30–60 秒的窗口性断连，不重试就把瞬时抖动放大成整轮失败。
+// 旧实现「POST 一律不重试」是怕重发撞单并发 concurrent_session；这里重试前先 sessionReset
+// 清掉可能被半开请求占住的账号会话，且最多补 2 次、总退避 2.8s，重新收到 HTTP 响应即止。
+const NET_RETRY_WAIT_MS = [800, 2_000]
 const STREAM_IDLE_MS = 120_000
 
 const ACCOUNT_RETRY_CODES = new Set([
@@ -261,15 +265,28 @@ function bodyFingerprint(text) {
 // 官方 Inference API（OpenAI 兼容）转发：只带 Bearer API key，不刷广告、不签到、不发 CLI 专有头。
 // client.inferenceChat 返回原始 fetch Response：流式时直接透传（绝不整段 res.text() 缓冲），
 // 只有非流式 / 非 200 才读 body 做错误归一。
-async function sendWithApiKey({ client, apiKey, bodyText, stream, signal }) {
+async function sendWithApiKey({ client, apiKey, bodyText, stream, signal, sleepImpl }) {
   let res
-  try {
-    res = await client.inferenceChat({ apiKey, bodyText, stream, signal })
-  } catch (error) {
-    const err = asApiError(error)
-    if (signal?.aborted) return errorResponse(499, CODES.clientCanceled, "客户端已取消请求")
-    if (err.status === 504) return errorResponse(504, CODES.upstreamTimeout, `等待 FreePi Inference API 超时：${err.message}`)
-    return errorResponse(503, CODES.upstreamUnavailable, `连接 FreePi Inference API 失败：${err.message}`)
+  let netRetries = 0
+  for (;;) {
+    try {
+      res = await client.inferenceChat({ apiKey, bodyText, stream, signal })
+      break
+    } catch (error) {
+      const err = asApiError(error)
+      if (signal?.aborted) return errorResponse(499, CODES.clientCanceled, "客户端已取消请求")
+      if (err.status === 504) return errorResponse(504, CODES.upstreamTimeout, `等待 FreePi Inference API 超时：${err.message}`)
+      if (netRetries < NET_RETRY_WAIT_MS.length) {
+        await sleepImpl(NET_RETRY_WAIT_MS[netRetries])
+        netRetries += 1
+        continue
+      }
+      return errorResponse(
+        503,
+        CODES.upstreamUnavailable,
+        `连接 FreePi Inference API 失败${netRetries ? `（已重试 ${netRetries} 次）` : ""}：${err.message}`,
+      )
+    }
   }
 
   const ctype = String(res.headers?.get?.("content-type") ?? "")
@@ -345,6 +362,7 @@ export function createRelay({
     let resets = 0
     let attempts = 0
     let unofficialRetries = 0
+    let netRetries = 0
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       let res
@@ -358,8 +376,22 @@ export function createRelay({
         if (err.status === 504) {
           return errorResponse(504, CODES.upstreamTimeout, `等待 free-pi 超时：${err.message}`)
         }
-        // POST 不重试：连接层错误直接落 503 交宿主换号/重试。
-        return errorResponse(503, CODES.upstreamUnavailable, `连接 free-pi 失败：${err.message}`)
+        // 连接层错误（没收到任何 HTTP 响应）：sessionReset 后有限重试；重试用尽才落 503 交宿主。
+        if (netRetries < NET_RETRY_WAIT_MS.length && attempt < maxAttempts) {
+          await sleepImpl(NET_RETRY_WAIT_MS[netRetries])
+          netRetries += 1
+          try {
+            await client.sessionReset(token)
+          } catch {
+          }
+          attempt -= 1
+          continue
+        }
+        return errorResponse(
+          503,
+          CODES.upstreamUnavailable,
+          `连接 free-pi 失败${netRetries ? `（已重试 ${netRetries} 次）` : ""}：${err.message}`,
+        )
       }
 
       if (res.status === 200) {
@@ -417,7 +449,7 @@ export function createRelay({
       const rateWindow = /unofficial freepi client|use freepi from your own tool|inference\.freepi\.ai|10 inference requests per minute/iu.test(message)
       if ((res.status === 426 || res.status === 503 || res.status === 429) && rateWindow) {
         const apiKey = envApiKey()
-        if (apiKey) return sendWithApiKey({ client, apiKey, bodyText, stream, signal })
+        if (apiKey) return sendWithApiKey({ client, apiKey, bodyText, stream, signal, sleepImpl })
         if (unofficialRetries < 4) {
           headers["x-turn-id"] = newTurnId()
           await sleepImpl([5_000, 12_000, 20_000, 25_000][unofficialRetries])
@@ -666,7 +698,7 @@ export function createRelay({
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
 
     if (apiKeyMode || apiKey) {
-      return sendWithApiKey({ client, apiKey, bodyText, stream, signal })
+      return sendWithApiKey({ client, apiKey, bodyText, stream, signal, sleepImpl })
     }
 
     const messages = Array.isArray(body?.messages) ? body.messages : []
